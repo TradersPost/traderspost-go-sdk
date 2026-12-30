@@ -196,3 +196,42 @@ func TestRegisteringAnAppAndReadingTheProtectedResource(t *testing.T) {
 		t.Fatalf("%v %v", resource, err)
 	}
 }
+
+func TestRevokingARefreshTokenEndsItsGrant(t *testing.T) {
+	mock(t, "/__reset")
+	o := oauthHelpers(t, traderspost.OAuthConfig{ClientID: "contract-public"})
+	set, err := o.Refresh(context.Background(), traderspost.RefreshParams{RefreshToken: "contract-rot-go-revoke.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second call is the one an app makes that got no answer to the first.
+	for range 2 {
+		if err := o.Revoke(context.Background(), set.RefreshToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sent := bodiesTo(t, "/oauth/revoke"); len(sent) != 2 || sent[0] != "client_id=contract-public&token=contract-rot-go-revoke.1" {
+		t.Errorf("sent %v", sent)
+	}
+	var refusal *traderspost.OAuthError
+	if _, err := o.Refresh(context.Background(), traderspost.RefreshParams{RefreshToken: set.RefreshToken}); !errors.As(err, &refusal) || refusal.Code != "invalid_grant" {
+		t.Errorf("a renewal after the revoke: %v", err)
+	}
+	if err := o.Revoke(context.Background(), "contract-other-client"); !errors.As(err, &refusal) || refusal.Code != "invalid_grant" || refusal.Status != 400 {
+		t.Errorf("a token of another client: %v", err)
+	}
+}
+
+func TestAConfidentialAppRevokesWithItsSecret(t *testing.T) {
+	for _, method := range []traderspost.ClientAuthMethod{traderspost.ClientAuthClientSecretPost, traderspost.ClientAuthClientSecretBasic} {
+		o := oauthHelpers(t, traderspost.OAuthConfig{ClientID: "contract-confidential", ClientSecret: "contract-secret", ClientAuth: method})
+		if err := o.Revoke(context.Background(), "contract-refresh"); err != nil {
+			t.Errorf("%s: %v", method, err)
+		}
+		wrong := oauthHelpers(t, traderspost.OAuthConfig{ClientID: "contract-confidential", ClientSecret: "wrong", ClientAuth: method})
+		var refusal *traderspost.OAuthError
+		if err := wrong.Revoke(context.Background(), "contract-refresh"); !errors.As(err, &refusal) || refusal.Code != "invalid_client" || refusal.Status != 401 {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+}

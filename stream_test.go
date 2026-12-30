@@ -795,6 +795,12 @@ func factsOf(t *testing.T, message StreamMessage) map[string]any {
 		}
 	case *QuoteMessage:
 		return map[string]any{"type": "quote", "symbol": m.Data.Symbol, "bid": text(m.Data.Bid), "ask": text(m.Data.Ask), "broker_slug": m.Source.BrokerSlug}
+	case *BarMessage:
+		return map[string]any{
+			"type": "bar", "symbol": m.Data.Symbol, "timeframe": string(m.Data.Timeframe), "session": m.Data.Session, "time": m.Data.Time.Format(time.RFC3339),
+			"open": m.Data.Open, "high": m.Data.High, "low": m.Data.Low, "close": m.Data.Close, "volume": text(m.Data.Volume), "closed": m.Data.Closed,
+			"broker_slug": m.Source.BrokerSlug,
+		}
 	case *AccountStatusMessage:
 		return map[string]any{"type": "account.status", "state": string(m.State), "channel": string(m.Channel)}
 	case *ErrorMessage:
@@ -891,7 +897,7 @@ func TestRealMarketFramesReachAStream(t *testing.T) {
 	frames := framesOf(t, "market")
 	last := frames[len(frames)-1]
 	seen := replayRealFrames(t, MarketStream, frames, func(message StreamMessage) bool {
-		return message.StreamType() == "quote" && reflect.DeepEqual(factsOf(t, message), last.Expect)
+		return message.StreamType() == last.Expect["type"] && reflect.DeepEqual(factsOf(t, message), last.Expect)
 	})
 	next := 0
 	for _, message := range seen {

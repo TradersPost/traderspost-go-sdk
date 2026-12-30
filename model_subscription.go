@@ -3,7 +3,7 @@ TradersPost API
 
 The TradersPost API is a thin, versioned layer over the same actions the TradersPost app and MCP server use.  **Authentication.** Send `Authorization: Bearer <token>`. A token is either a personal API token made in the account settings, or an OAuth access token. A token acts for one account and carries the scopes it was given. The API is part of the Basic plan and above: a call for an account on a lower plan is refused with 402 `api_plan_required`. This holds for the person who connects an OAuth app too. An OAuth app made in the account settings works for its owner's account alone until the owner is on the Pro plan or above: a call by anyone else is refused with 402 `api_app_plan_required`.  **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.  **Lists** return `{ \"data\": [...], \"pagination\": { \"limit\", \"has_more\", \"next_cursor\" } }`. Pass `next_cursor` back as `cursor`.  **Writes** accept an `Idempotency-Key` header and, where noted, `?dry_run=true` to preview. A write that may be a dry run always answers `{ \"dry_run\", \"result\", \"preview\" }`: `result` is what it did and `preview` is null, or with `dry_run=true` `preview` is what it would do and `result` is null.  Names are `snake_case`, times are ISO 8601 in UTC, and decimal amounts are strings.
 
-API version: 1.0.0
+API version: 0.0.4
 Contact: support@traderspost.io
 */
 
@@ -48,6 +48,8 @@ type Subscription struct {
 	TradeConfiguration TradeConfiguration `json:"trade_configuration"`
 	// Exit orders left off because the broker cannot attach them to entry orders. Only set on the call that created the subscription.
 	DroppedExitLegs []string `json:"dropped_exit_legs"`
+	// What to know about the subscription, such as that its trades wait for approval because `auto_submit` is false. Only set on the call that created the subscription.
+	Warnings []string `json:"warnings"`
 	// When the subscription was created.
 	CreatedAt time.Time `json:"created_at"`
 	// When the subscription last changed.

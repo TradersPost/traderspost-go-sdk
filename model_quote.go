@@ -3,7 +3,7 @@ TradersPost API
 
 The TradersPost API is a thin, versioned layer over the same actions the TradersPost app and MCP server use.  **Authentication.** Send `Authorization: Bearer <token>`. A token is either a personal API token made in the account settings, or an OAuth access token. A token acts for one account and carries the scopes it was given. The API is part of the Basic plan and above: a call for an account on a lower plan is refused with 402 `api_plan_required`. This holds for the person who connects an OAuth app too. An OAuth app made in the account settings works for its owner's account alone until the owner is on the Pro plan or above: a call by anyone else is refused with 402 `api_app_plan_required`.  **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.  **Lists** return `{ \"data\": [...], \"pagination\": { \"limit\", \"has_more\", \"next_cursor\" } }`. Pass `next_cursor` back as `cursor`.  **Writes** accept an `Idempotency-Key` header and, where noted, `?dry_run=true` to preview. A write that may be a dry run always answers `{ \"dry_run\", \"result\", \"preview\" }`: `result` is what it did and `preview` is null, or with `dry_run=true` `preview` is what it would do and `result` is null.  Names are `snake_case`, times are ISO 8601 in UTC, and decimal amounts are strings.
 
-API version: 1.0.0
+API version: 0.0.4
 Contact: support@traderspost.io
 */
 
@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Quote The broker's own current quote of one symbol, read live. Every price is a decimal string, null when the broker sent none. A broker that reports only a last price repeats it as bid and ask.
+// Quote The current quote of one symbol. Over REST it is the broker's quote, delayed when that is what the broker has, or for some brokers `massive` market data (Webull always, Interactive Brokers when its quote is delayed or missing). A TradersPost Paper account has no broker quote: it answers from the market data source you saved on it, else with `massive` for stocks and crypto and `alpaca` for options. Futures, indexes and index options have no quote there (`404` `quote_not_found`) unless the source you saved covers them. On the stream, TradersPost's own market data (`source` `traderspost`) stands in while the broker's quote is delayed, refused or not arriving, so the two can differ. Every price is a decimal string, null when the broker sent none. A broker that reports only a last price repeats it as bid and ask.
 type Quote struct {
 	// The symbol as TradersPost reads it.
 	Symbol string `json:"symbol"`
@@ -30,12 +30,20 @@ type Quote struct {
 	Last *string `json:"last"`
 	// The middle of bid and ask, or the broker's own mark. Null when the broker sent none.
 	Mark *string `json:"mark"`
-	// When the broker says the quote was made. Null when it does not say.
+	// When the source says the quote was made. Null when it does not say.
 	QuotedAt *time.Time `json:"quoted_at"`
-	// Whether the quote is realtime or delayed, as the broker says; unknown when it does not say, and not_found when the broker has no quote for the symbol.
+	// Whether the quote is realtime or delayed, as its source says; unknown when it does not say, and not_found when the broker has no quote for the symbol.
 	Status QuoteStatus `json:"status"`
-	// Where the broker took the quote from, when it says.
+	// Who priced the quote, when known: the broker (`ts` is TradeStation), or the market data used in its place (such as `massive`, or `traderspost` on the stream).
 	Source *string `json:"source"`
+	// The value of a price move of 1 for one unit: a futures contract's multiplier, 100 for an option, 1 for stocks, spot crypto and forex. Null when not known. A decimal string.
+	PointValue *string `json:"point_value"`
+	// The smallest price increment of the symbol. Null when not known. A decimal string.
+	MinMove *string `json:"min_move"`
+	// The smallest quantity increment. Null when not known. A decimal string.
+	BaseMinMove *string `json:"base_min_move"`
+	// For a forex pair, how its quote currency converts into the account's currency. Null when the broker sends none, and on every live tick of the stream: keep the one from the snapshot.
+	AccountConversion *CurrencyConversion `json:"account_conversion"`
 }
 
 // MarshalJSON writes the model: a field that is nil and optional is left out, a nullable one told so with its Set...Null method is a null.

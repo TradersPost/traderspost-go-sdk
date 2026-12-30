@@ -19,14 +19,22 @@ import (
 	"github.com/coder/websocket"
 )
 
-// StreamEndpoint is one of the two WebSocket endpoints of the streaming API: quotes on the market endpoint, orders and positions on the
-// trading endpoint. A Stream holds one socket on one endpoint; run one Stream for each endpoint you use, they are independent.
+// StreamEndpoint is one of the WebSocket endpoints of the streaming API: quotes and bars on the market endpoint, orders and positions on the
+// trading endpoint, app events (signals, trades) on the events endpoint. A Stream holds one socket on one endpoint; run one Stream for
+// each endpoint you use, they are independent.
 type StreamEndpoint string
 
 // The endpoints.
 const (
 	MarketStream  StreamEndpoint = "market"
 	TradingStream StreamEndpoint = "trading"
+	EventsStream  StreamEndpoint = "events"
+)
+
+// The channels of the events endpoint. More may be added: name a new one as a StreamChannel.
+const (
+	StreamChannelSignals StreamChannel = "signals"
+	StreamChannelTrades  StreamChannel = "trades"
 )
 
 // Close codes of the gateway.
@@ -54,9 +62,9 @@ var (
 	ErrStreamIdle = errors.New("traderspost: the stream was closed as idle (4410)")
 	// ErrStreamEndpointUnavailable means the session has no endpoint of this kind. For the market endpoint the token lacks `stream:market`.
 	// For the trading endpoint the token lacks `stream:trading` or none of its accounts carries orders and positions (TradersPost Paper
-	// carries quotes only; a broker's own paper account streams orders): poll orders and positions over REST, or connect a broker account
-	// that streams. It is not retried.
-	ErrStreamEndpointUnavailable = errors.New("traderspost: the session has no endpoint for this stream: the token lacks its stream scope, or (trading) none of its accounts carries orders and positions; poll REST instead")
+	// carries quotes and bars only; a broker's own paper account streams orders): poll orders and positions over REST, or connect a broker account
+	// that streams. For the events endpoint the token lacks `stream:events`. It is not retried.
+	ErrStreamEndpointUnavailable = errors.New("traderspost: the session has no endpoint for this stream: the token lacks its stream scope (the events endpoint needs stream:events), or (trading) none of its accounts carries orders and positions; poll REST instead")
 	// ErrStreamGatewayURL is a gateway address that is not a ws, wss, http or https address without a user, query or fragment.
 	ErrStreamGatewayURL = errors.New("traderspost: the gateway URL is not a ws, wss, http or https address without a user, query or fragment")
 	// ErrStreamStarted is returned by a second call of Messages: a Stream is read once. A stream that has ended cannot be restarted either:
@@ -126,13 +134,14 @@ type StreamAccountSelector struct {
 // StreamSubscription is what to receive. It is sent on every connection, again after every reconnect. A nil list is left out, which the
 // gateway reads as no narrowing; an empty list that is not nil (a filter that matched nothing) is sent, and the gateway refuses it.
 type StreamSubscription struct {
-	// Channels are the channels of the endpoint: quotes on the market endpoint, orders and positions on the trading one.
+	// Channels are the channels of the endpoint: quotes and bars on the market endpoint, orders and positions on the trading one, signals and
+	// trades on the events one.
 	Channels []StreamChannel
-	// Symbols are required for quotes (`AAPL`, `BTC-USD`, `ESZ2026`).
+	// Symbols are required for quotes and bars (`AAPL`, `BTC-USD`, `ESZ2026`).
 	Symbols []string
 	// Accounts narrows the subscription to some accounts; nil is every account of the token, accounts added later included.
 	Accounts []StreamAccountSelector
-	// Sources are TradersPost's own market data feeds (`massive`, `traderspost`; the ones HelloMessage.Sources lists) to take quotes from,
+	// Sources are TradersPost's own market data feeds (`massive`, `traderspost`; the ones HelloMessage.Sources lists) to take quotes and bars from,
 	// on the market endpoint. They are named feeds, not accounts: naming only Sources leaves Accounts empty. A TradersPost Paper account
 	// does not need them, its quotes arrive for "all accounts" or when it is named in Accounts.
 	Sources []string
@@ -144,6 +153,11 @@ type StreamSubscription struct {
 	ID string
 	// MinInterval is the most often a quote of one symbol is sent (0 is every quote; whole milliseconds, at most one minute).
 	MinInterval time.Duration
+	// Timeframe is how long each bar is: required for bars, and sent for them only. Use one subscription for each chart.
+	Timeframe BarTimeframe
+	// Session is the hours the bars of a stock cover: BarSessionChoiceRegular (the default) or BarSessionChoiceExtended. Other markets have
+	// one session.
+	Session BarSessionChoice
 }
 
 // clone is a copy that shares no list with s, so that what the caller changes afterwards is not subscribed.
@@ -166,14 +180,39 @@ func QuoteSubscription(symbols ...string) StreamSubscription {
 	return StreamSubscription{Channels: []StreamChannel{StreamChannelQuotes}, Symbols: slices.Clone(symbols)}
 }
 
+// BarSubscription is a subscription to the bars of symbols, forming and closed, for the market endpoint.
+func BarSubscription(timeframe BarTimeframe, symbols ...string) StreamSubscription {
+	return StreamSubscription{Channels: []StreamChannel{StreamChannelBars}, Symbols: slices.Clone(symbols), Timeframe: timeframe}
+}
+
 // TradingSubscription is a subscription to the orders and positions of every account, for the trading endpoint.
 func TradingSubscription() StreamSubscription {
 	return StreamSubscription{Channels: []StreamChannel{StreamChannelOrders, StreamChannelPositions}}
 }
 
-// quotesWithoutSymbols says whether the subscription asks for quotes and names no symbol. The gateway refuses one, sources or not.
-func (s StreamSubscription) quotesWithoutSymbols() bool {
-	return slices.Contains(s.Channels, StreamChannelQuotes) && len(s.Symbols) == 0
+// AppEventSubscription is a subscription to the app events of the TradersPost account, for the events endpoint: signals and trades, or
+// the channels you name. A name this version does not know is sent as it is; the gateway refuses one it does not have. App events
+// belong to the account and not to a broker connection, so leave Accounts, Symbols and Sources empty. (Events is the order-event filter
+// of orders, not this.)
+func AppEventSubscription(channels ...StreamChannel) StreamSubscription {
+	if len(channels) == 0 {
+		return StreamSubscription{Channels: []StreamChannel{StreamChannelSignals, StreamChannelTrades}}
+	}
+	return StreamSubscription{Channels: slices.Clone(channels)}
+}
+
+// lacks says what a quotes or bars subscription needs and does not have, "" for nothing. The gateway refuses one, sources or not.
+func (s StreamSubscription) lacks() string {
+	bars := slices.Contains(s.Channels, StreamChannelBars)
+	switch {
+	case slices.Contains(s.Channels, StreamChannelQuotes) && len(s.Symbols) == 0:
+		return "a quotes subscription needs symbols"
+	case bars && len(s.Symbols) == 0:
+		return "a bars subscription needs symbols"
+	case bars && s.Timeframe == "":
+		return "a bars subscription needs a timeframe"
+	}
+	return ""
 }
 
 func (s StreamSubscription) command(id string) map[string]any {
@@ -204,6 +243,12 @@ func (s StreamSubscription) command(id string) map[string]any {
 	if s.MinInterval > 0 {
 		command["min_interval_ms"] = s.MinInterval.Milliseconds()
 	}
+	if slices.Contains(s.Channels, StreamChannelBars) {
+		command["timeframe"] = s.Timeframe
+		if s.Session != "" {
+			command["session"] = s.Session
+		}
+	}
 	return command
 }
 
@@ -232,8 +277,9 @@ func WithStreamSubscription(subscription StreamSubscription) StreamOption {
 }
 
 // WithStreamQueueSize bounds the messages waiting for the consumer (1024 by default). When it is full the oldest quote waiting is dropped
-// for the new message (quotes are conflated: the latest replaces the last); if no quote is waiting, the connection stops reading
-// until the consumer takes a message, which is TCP backpressure on the gateway. Orders, positions and snapshots are never dropped.
+// for the new message (quotes are conflated: the latest replaces the last); if no quote is waiting, a forming bar is dropped when a newer
+// state of the same bar follows it; else the connection stops reading until the consumer takes a message, which is TCP backpressure on
+// the gateway. Orders, positions, snapshots, app events and closed bars are never dropped.
 func WithStreamQueueSize(n int) StreamOption {
 	return func(s *streamSettings) { s.queueSize = max(n, 1) }
 }
@@ -245,8 +291,8 @@ func StreamReconnectWhenReplaced() StreamOption {
 }
 
 // WithStreamGatewayURL connects the stream to this gateway instead of the host the session names: `wss://relay.internal:8443`. The scheme and the host (and port) are
-// replaced, and the path of the gateway, if it has one (`https://proxy.example/tp`), is a prefix of the session's path (/stream/market or
-// /stream/trading), as the path of the base URL is for the REST calls; so one address serves both endpoints. The session itself still comes from the API. No environment variable is read for it, so a
+// replaced, and the path of the gateway, if it has one (`https://proxy.example/tp`), is a prefix of the session's path (/stream/market,
+// /stream/trading or /stream/events), as the path of the base URL is for the REST calls; so one address serves every endpoint. The session itself still comes from the API. No environment variable is read for it, so a
 // stray one cannot send a ticket to another host; leave it out unless you must, because the session's address is the one that can move. An address that is not
 // such an address makes Messages yield ErrStreamGatewayURL.
 func WithStreamGatewayURL(gatewayURL string) StreamOption {
@@ -303,7 +349,7 @@ type Stream struct {
 	gateway       *url.URL // the origin to connect to instead of the session's host, nil for the session's own
 	badURL        bool     // the gateway address was refused
 	badTimings    bool     // the ping interval or the silence limit was refused
-	badQuotes     bool     // a subscription of the options names nothing to quote
+	badSub        string   // what a subscription of the options lacks
 }
 
 // streamSub is a subscription of the stream and whether it was withdrawn.
@@ -347,8 +393,8 @@ func NewStream(sessions StreamSessions, endpoint StreamEndpoint, options ...Stre
 	cfg.httpClient = &socket
 	stream := &Stream{sessions: sessions, endpoint: endpoint, cfg: cfg, wake: make(chan struct{}, 1)}
 	for _, subscription := range cfg.subscriptions {
-		if subscription.quotesWithoutSymbols() {
-			stream.badQuotes = true
+		if lack := subscription.lacks(); lack != "" {
+			stream.badSub = lack
 			continue
 		}
 		stream.add(subscription)
@@ -407,10 +453,10 @@ func dialWebSocket(ctx context.Context, url string, options *websocket.DialOptio
 }
 
 // Subscribe adds a subscription: it is sent now when the stream is connected, and after every reconnect. It answers the ID of the
-// subscription (StreamSubscription.ID, or "s1", "s2", ... when that was empty), which Unsubscribe takes. Quotes without symbols
-// are refused: nothing is added and the answer is "".
+// subscription (StreamSubscription.ID, or "s1", "s2", ... when that was empty), which Unsubscribe takes. Quotes or bars without
+// symbols and bars without a timeframe are refused: nothing is added and the answer is "".
 func (s *Stream) Subscribe(subscription StreamSubscription) string {
-	if subscription.quotesWithoutSymbols() {
+	if subscription.lacks() != "" {
 		return ""
 	}
 	id := s.add(subscription)
@@ -526,8 +572,8 @@ func (s *Stream) supervise(ctx context.Context, queue *streamQueue) (StreamReaso
 	if s.badTimings {
 		return StreamReasonInvalidTimings, &Error{kind: ErrInvalidArgument, Message: "WithStreamTimings: the ping interval and the silence limit must be longer than zero"}
 	}
-	if s.badQuotes {
-		return StreamReasonInvalidSubscription, &Error{kind: ErrInvalidArgument, Message: "WithStreamSubscription: a quotes subscription needs symbols"}
+	if s.badSub != "" {
+		return StreamReasonInvalidSubscription, &Error{kind: ErrInvalidArgument, Message: "WithStreamSubscription: " + s.badSub}
 	}
 	failures, refused := 0, 0
 	for {
@@ -603,10 +649,7 @@ func (s *Stream) sleep(ctx context.Context, d time.Duration) bool {
 }
 
 func (s *Stream) ticketOf(session *StreamingSession) *StreamingEndpoint {
-	if s.endpoint == MarketStream {
-		return session.Endpoints.Market
-	}
-	return session.Endpoints.Trading
+	return endpointOf(session, s.endpoint)
 }
 
 // fatalSessionError is true for a failure of the session call that a repeat cannot fix: every 4xx answer but 408 and 429, and a call the
@@ -1202,7 +1245,7 @@ func signal(c chan struct{}) {
 
 func (q *streamQueue) blocked() bool { return q.waiting.Load() }
 
-// push adds a message; a full queue drops its oldest quote for it, or waits for room. It returns false when the context ended.
+// push adds a message; a full queue drops its oldest quote for it, else a forming bar that is out of date, or waits for room. It returns false when the context ended.
 func (q *streamQueue) push(ctx context.Context, message StreamMessage) bool {
 	for {
 		q.mu.Lock()
@@ -1221,6 +1264,12 @@ func (q *streamQueue) push(ctx context.Context, message StreamMessage) bool {
 				return true
 			}
 		}
+		if i := supersededBar(q.items, message); i >= 0 {
+			q.items = append(append(q.items[:i:i], q.items[i+1:]...), message)
+			q.mu.Unlock()
+			signal(q.notEmpty)
+			return true
+		}
 		q.mu.Unlock()
 		q.waiting.Store(true)
 		select {
@@ -1230,6 +1279,42 @@ func (q *streamQueue) push(ctx context.Context, message StreamMessage) bool {
 			return false
 		}
 	}
+}
+
+// barKey is what two states of one bar have in common.
+type barKey struct {
+	source                         StreamOrigin
+	symbol, session, subscriptions string
+	timeframe                      BarTimeframe
+	time                           int64
+}
+
+func barKeyOf(bar *BarMessage) barKey {
+	subscriptions := slices.Clone(bar.Subscriptions)
+	slices.Sort(subscriptions)
+	return barKey{bar.Source, bar.Data.Symbol, bar.Data.Session, strings.Join(subscriptions, " "), bar.Data.Timeframe, bar.Data.Time.UnixNano()}
+}
+
+// supersededBar is the index of the oldest forming bar with a newer state of the same bar behind it (next is the message to add), -1
+// when there is none.
+func supersededBar(items []StreamMessage, next StreamMessage) int {
+	newer := map[barKey]bool{}
+	if bar, ok := next.(*BarMessage); ok {
+		newer[barKeyOf(bar)] = true
+	}
+	oldest := -1
+	for i, item := range slices.Backward(items) {
+		bar, ok := item.(*BarMessage)
+		if !ok {
+			continue
+		}
+		key := barKeyOf(bar)
+		if newer[key] && !bar.Data.Closed {
+			oldest = i
+		}
+		newer[key] = true
+	}
+	return oldest
 }
 
 // pushFinal adds the last message of a stream, whatever the capacity: it is what the consumer reads before the stream ends.

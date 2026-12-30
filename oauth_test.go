@@ -123,7 +123,7 @@ func TestACodeVerifierIsRandomAndAllowedByTheStandard(t *testing.T) {
 
 func TestTheScopesAndTheDefaultsAreTheOnesOfTheAPI(t *testing.T) {
 	vectors := loadVectors(t)
-	all := []Scope{ScopeReadAccount, ScopeReadTrading, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeWriteTradingLive, ScopeStreamMarket, ScopeStreamTrading}
+	all := []Scope{ScopeReadAccount, ScopeReadTrading, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeWriteTradingLive, ScopeStreamMarket, ScopeStreamTrading, ScopeStreamEvents}
 	if joinScopes(all) != joinScopes(vectors.Scopes) || joinScopes(DefaultScopes()) != joinScopes(vectors.DefaultScopes) {
 		t.Fatalf("scopes %v defaults %v, want %v and %v", all, DefaultScopes(), vectors.Scopes, vectors.DefaultScopes)
 	}
@@ -361,7 +361,8 @@ func TestTheArgumentsOfAnExchangeAndARefreshAreCheckedBeforeAnythingIsSent(t *te
 			_, err := o.Exchange(context.Background(), ExchangeParams{Code: "c", RedirectURI: "https://a/cb", CodeVerifier: "short"})
 			return err
 		},
-		"no refresh": func() error { _, err := o.Refresh(context.Background(), RefreshParams{}); return err },
+		"no token to revoke": func() error { return o.Revoke(context.Background(), "") },
+		"no refresh":         func() error { _, err := o.Refresh(context.Background(), RefreshParams{}); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrInvalidArgument) {
 			t.Errorf("%s: %v", name, err)
@@ -492,6 +493,7 @@ func TestTheHelpersOnlyTalkHTTPSExceptToTheMachineYouAreOn(t *testing.T) {
 		"an http sign-in page":        {AuthorizationEndpoint: "http://app.example/oauth/authorize"},
 		"an http token endpoint":      {TokenEndpoint: "http://api.example/oauth/token"},
 		"an http registration":        {RegistrationEndpoint: "http://api.example/oauth/register"},
+		"an http revocation":          {RevocationEndpoint: "http://api.example/oauth/revoke"},
 		"a lookalike of localhost":    {BaseURL: "http://localhost.example"},
 		"a subdomain of localhost":    {BaseURL: "http://app.localhost:8089"},
 		"a sign-in page with no host": {AuthorizationEndpoint: "https:///authorize"},
@@ -1058,6 +1060,32 @@ func TestAWholeTokenAnswerSurvivesAConnectionThatBreaksAfterIt(t *testing.T) {
 		set, err := oauth.Refresh(context.Background(), RefreshParams{RefreshToken: "rt-1"})
 		if kept := err == nil && set.RefreshToken == "rt-2"; kept != test.kept {
 			t.Errorf("%s: kept %v, want %v: %v", name, kept, test.kept, err)
+		}
+	}
+}
+
+func TestARevokeNeedsNoBodyInTheAnswerAndGoesToTheAnnouncedEndpoint(t *testing.T) {
+	var path, body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent, _ := io.ReadAll(r.Body)
+		path, body = r.URL.Path, string(sent)
+	}))
+	defer server.Close()
+	config := OAuthConfig{BaseURL: server.URL, ClientID: "a"}
+
+	for want, config := range map[string]OAuthConfig{
+		"/oauth/revoke": config,
+		"/elsewhere":    config.WithMetadata(&OAuthMetadata{RevocationEndpoint: server.URL + "/elsewhere"}),
+	} {
+		o, err := NewOAuth(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Revoke(context.Background(), "r1"); err != nil {
+			t.Fatal(err)
+		}
+		if path != want || body != "client_id=a&token=r1" {
+			t.Errorf("sent %q to %s, not %s", body, path, want)
 		}
 	}
 }

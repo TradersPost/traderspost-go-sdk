@@ -3,7 +3,7 @@ TradersPost API
 
 The TradersPost API is a thin, versioned layer over the same actions the TradersPost app and MCP server use.  **Authentication.** Send `Authorization: Bearer <token>`. A token is either a personal API token made in the account settings, or an OAuth access token. A token acts for one account and carries the scopes it was given. The API is part of the Basic plan and above: a call for an account on a lower plan is refused with 402 `api_plan_required`. This holds for the person who connects an OAuth app too. An OAuth app made in the account settings works for its owner's account alone until the owner is on the Pro plan or above: a call by anyone else is refused with 402 `api_app_plan_required`.  **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.  **Lists** return `{ \"data\": [...], \"pagination\": { \"limit\", \"has_more\", \"next_cursor\" } }`. Pass `next_cursor` back as `cursor`.  **Writes** accept an `Idempotency-Key` header and, where noted, `?dry_run=true` to preview. A write that may be a dry run always answers `{ \"dry_run\", \"result\", \"preview\" }`: `result` is what it did and `preview` is null, or with `dry_run=true` `preview` is what it would do and `result` is null.  Names are `snake_case`, times are ISO 8601 in UTC, and decimal amounts are strings.
 
-API version: 1.0.0
+API version: 0.0.4
 Contact: support@traderspost.io
 */
 
@@ -23,16 +23,32 @@ type Position struct {
 	AssetClass AssetClass `json:"asset_class"`
 	// long or short.
 	Side PositionSide `json:"side"`
-	// The size of the position, always positive. A decimal string.
+	// The size of the position, negative for a short, as the stream sends it. A decimal string.
 	Quantity string `json:"quantity"`
-	// The average price the position was entered at. A decimal string.
-	AverageEntryPrice string `json:"average_entry_price"`
+	// The average price the position was entered at. Null when the broker does not say, as for a crypto wallet balance. A decimal string.
+	AverageEntryPrice *string `json:"average_entry_price"`
 	// The price of one unit at the broker when the position was read. Null when the broker gives none. A decimal string.
 	CurrentPrice *string `json:"current_price"`
-	// The profit or loss on the position at the broker's current price. Negative for a loss. A decimal string.
-	UnrealizedPl string `json:"unrealized_pl"`
-	// What the position is worth at the broker's current price. A decimal string.
-	MarketValue string `json:"market_value"`
+	// The profit or loss on the position at the broker's current price. Negative for a loss. Null when the broker does not report it. A decimal string.
+	UnrealizedPl *string `json:"unrealized_pl"`
+	// What the position is worth at the broker's current price, negative for a short. Null when the broker gives none. A decimal string.
+	MarketValue *string `json:"market_value"`
+	// What the position cost, negative for a short; for a future it includes the point value. Null when the broker gives none. A decimal string.
+	CostBasis *string `json:"cost_basis"`
+	// The price of one unit at the previous close; for TradeStation, the price today's profit or loss is measured from, which is the entry price for a position opened today. Null when the broker gives none. A decimal string.
+	LastdayPrice *string `json:"lastday_price"`
+	// The profit or loss on the position today. Null when the broker does not report it. A decimal string.
+	UnrealizedIntradayPl *string `json:"unrealized_intraday_pl"`
+	// The currency market value, cost basis and profit or loss are in. Null when not known.
+	ValueCurrency *string `json:"value_currency"`
+	// The value of a price move of 1 for one unit: a futures contract's multiplier, 100 for an option, 1 for stocks, spot crypto and forex. Null when not known. A decimal string.
+	PointValue *string `json:"point_value"`
+	// The smallest price increment of the symbol. Null when not known. A decimal string.
+	MinMove *string `json:"min_move"`
+	// The broker's id of the instrument. Null when the broker gives none.
+	AssetId *string `json:"asset_id"`
+	// The id of the ticker of the symbol. Null when there is none.
+	TickerId *string `json:"ticker_id"`
 	// The symbol of the instrument an option is on. Null for a position that is not an option.
 	UnderlyingSymbol *string `json:"underlying_symbol"`
 	// The strike price of an option. A decimal string. Null for a position that is not an option.
