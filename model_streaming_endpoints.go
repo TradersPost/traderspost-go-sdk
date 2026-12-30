@@ -3,7 +3,7 @@ TradersPost API
 
 The TradersPost API is a thin, versioned layer over the same actions the TradersPost app and MCP server use.  **Authentication.** Send `Authorization: Bearer <token>`. A token is either a personal API token made in the account settings, or an OAuth access token. A token acts for one account and carries the scopes it was given. The API is part of the Basic plan and above: a call for an account on a lower plan is refused with 402 `api_plan_required`. This holds for the person who connects an OAuth app too. An OAuth app made in the account settings works for its owner's account alone until the owner is on the Pro plan or above: a call by anyone else is refused with 402 `api_app_plan_required`.  **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.  **Lists** return `{ \"data\": [...], \"pagination\": { \"limit\", \"has_more\", \"next_cursor\" } }`. Pass `next_cursor` back as `cursor`.  **Writes** accept an `Idempotency-Key` header and, where noted, `?dry_run=true` to preview. A write that may be a dry run always answers `{ \"dry_run\", \"result\", \"preview\" }`: `result` is what it did and `preview` is null, or with `dry_run=true` `preview` is what it would do and `result` is null.  Names are `snake_case`, times are ISO 8601 in UTC, and decimal amounts are strings.
 
-API version: 1.0.0
+API version: 0.0.4
 Contact: support@traderspost.io
 */
 
@@ -15,14 +15,17 @@ import (
 	"encoding/json"
 )
 
-// StreamingEndpoints The endpoints a streaming session opens, one for each the credential's scopes allow: `market` for the `stream:market` scope and `trading` for `stream:trading`. An endpoint the credential may not use is left out of the object.
+// StreamingEndpoints The endpoints a streaming session opens, one for each the credential's scopes allow: `market` for the `stream:market` scope, `trading` for `stream:trading` and `events` for `stream:events`. An endpoint the credential may not use is left out of the object.
 type StreamingEndpoints struct {
 	// Quotes, for broker accounts and market data sources: `wss://<host>/stream/market`. Present with the `stream:market` scope.
 	Market *StreamingEndpoint `json:"market,omitempty"`
 	// Orders and positions of broker accounts: `wss://<host>/stream/trading`. Present with the `stream:trading` scope.
-	Trading     *StreamingEndpoint `json:"trading,omitempty"`
+	Trading *StreamingEndpoint `json:"trading,omitempty"`
+	// The account's app events (such as signals and trades): `wss://<host>/stream/events`. Present with the `stream:events` scope.
+	Events      *StreamingEndpoint `json:"events,omitempty"`
 	nullMarket  bool
 	nullTrading bool
+	nullEvents  bool
 }
 
 // SetMarketNull makes the model send market as an explicit null (a nil field alone leaves it out).
@@ -37,6 +40,12 @@ func (o *StreamingEndpoints) SetTradingNull() {
 	o.nullTrading = true
 }
 
+// SetEventsNull makes the model send events as an explicit null (a nil field alone leaves it out).
+func (o *StreamingEndpoints) SetEventsNull() {
+	o.Events = nil
+	o.nullEvents = true
+}
+
 // MarshalJSON writes the model: a field that is nil and optional is left out, a nullable one told so with its Set...Null method is a null.
 func (o StreamingEndpoints) MarshalJSON() ([]byte, error) {
 	type plain StreamingEndpoints
@@ -44,6 +53,7 @@ func (o StreamingEndpoints) MarshalJSON() ([]byte, error) {
 	return withNulls(encoded, err, map[string]bool{
 		"market":  o.nullMarket,
 		"trading": o.nullTrading,
+		"events":  o.nullEvents,
 	})
 }
 
@@ -56,5 +66,6 @@ func (o *StreamingEndpoints) UnmarshalJSON(data []byte) error {
 	return readNulls(data, map[string]*bool{
 		"market":  &o.nullMarket,
 		"trading": &o.nullTrading,
+		"events":  &o.nullEvents,
 	})
 }

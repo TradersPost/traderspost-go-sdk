@@ -34,17 +34,16 @@ func (b *streamBase) setRaw(r []byte)      { b.raw = append(json.RawMessage(nil)
 
 type rawSetter interface{ setRaw([]byte) }
 
-// StreamAccountState is the state of one broker connection of a stream (`active`, `reconnecting`, `down`, `closed`, ...): a value of a
+// StreamAccountState is the state of one broker connection of a stream (`connecting`, `open`, `reconnecting` or `closed`): a value of a
 // later version of the API is kept as it is.
 type StreamAccountState string
 
 // The states this version knows.
 const (
-	StreamStateActive       StreamAccountState = "active"
+	StreamStateConnecting   StreamAccountState = "connecting"
+	StreamStateOpen         StreamAccountState = "open"
 	StreamStateReconnecting StreamAccountState = "reconnecting"
-	StreamStateDown         StreamAccountState = "down"
 	StreamStateClosed       StreamAccountState = "closed"
-	StreamStateUnavailable  StreamAccountState = "unavailable"
 )
 
 // SnapshotReason is why a snapshot was sent (`subscribe`, `upstream_reconnected`, `client_requested`, `access_changed`): a value of a
@@ -59,7 +58,7 @@ const (
 	SnapshotAccessChanged       SnapshotReason = "access_changed"
 )
 
-// StreamOrigin says where a quote, order or position came from: a broker account, or a market data source (`Source`).
+// StreamOrigin says where a quote, bar, order or position came from: a broker account, or a market data source (`Source`).
 type StreamOrigin struct {
 	ConnectionAccountID string      `json:"connection_account_id,omitempty"`
 	Mode                TradingMode `json:"mode,omitempty"`
@@ -79,7 +78,7 @@ type StreamAccount struct {
 }
 
 // StreamHelloSource is one market data source of a hello: its id (`massive`, `traderspost`) and the channels you may take from it
-// (`quotes`). It is a named feed, not an account: name its Source in StreamSubscription.Sources.
+// (`quotes`, `bars`). It is a named feed, not an account: name its Source in StreamSubscription.Sources.
 type StreamHelloSource struct {
 	Source   string          `json:"source"`
 	Channels []StreamChannel `json:"channels"`
@@ -135,6 +134,39 @@ type QuoteMessage struct {
 	Subscriptions []string     `json:"subscriptions"`
 	Source        StreamOrigin `json:"source"`
 	Data          Quote        `json:"data"`
+}
+
+// StreamBar is a bar of the stream: the Bar that client.Bars.List answers, with the series it belongs to and whether it is over.
+type StreamBar struct {
+	Bar
+	Symbol    string       `json:"symbol"`
+	Timeframe BarTimeframe `json:"timeframe"`
+	// Session is the hours the series covers: `regular` or `extended` for stocks, `continuous` for every other market.
+	Session string `json:"session"`
+	// Closed is false while the bar is forming.
+	Closed bool `json:"closed"`
+}
+
+// MarshalJSON writes every field: without it, the method of Bar would write only its own.
+func (b StreamBar) MarshalJSON() ([]byte, error) {
+	type bar Bar
+	return json.Marshal(struct {
+		bar
+		Symbol    string       `json:"symbol"`
+		Timeframe BarTimeframe `json:"timeframe"`
+		Session   string       `json:"session"`
+		Closed    bool         `json:"closed"`
+	}{bar(b.Bar), b.Symbol, b.Timeframe, b.Session, b.Closed})
+}
+
+// BarMessage is a candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same Data.Time. A closed bar
+// can be sent again, corrected. Bars missed while disconnected are not sent again: read them with client.Bars after a ConnectedMessage
+// whose Reconnected is true.
+type BarMessage struct {
+	streamBase
+	Subscriptions []string     `json:"subscriptions"`
+	Source        StreamOrigin `json:"source"`
+	Data          StreamBar    `json:"data"`
 }
 
 // OrderEvent is what happened to an order (`created`, `updated`, `partially_filled`, `filled`, `canceled`, `rejected`, `expired`,
@@ -258,6 +290,34 @@ type GoodbyeMessage struct {
 	ReconnectAfterMs int    `json:"reconnect_after_ms"`
 }
 
+// AppEventMessage is an app event of the TradersPost account, from the events endpoint: a `signal` on `signals` (Event `created`), a
+// `trade` on `trades` (`submitted`, `failed`, `rejected`, `ignored`, `replaced`) or a kind added later, which arrives the same way
+// (StreamType and Stream name it). It belongs to AccountID, not to a broker connection. Data holds the members of the event (`id`,
+// `status`, ...), unknown ones included. Missed events are not replayed: read them from REST after you connect. EventID is unique, so
+// drop a repeat by it.
+type AppEventMessage struct {
+	streamBase
+	Subscriptions []string       `json:"subscriptions"`
+	Stream        StreamChannel  `json:"stream"`
+	Event         string         `json:"event"`
+	EventID       string         `json:"event_id"`
+	AccountID     string         `json:"account_id"`
+	OccurredAt    time.Time      `json:"occurred_at"`
+	Data          map[string]any `json:"data"`
+}
+
+// decodeAppEvent reads a frame of a type no other message has as an app event when it has the shape of one, so that a new kind needs no
+// new version of the SDK. It answers nil for any other frame.
+func decodeAppEvent(frame []byte) StreamMessage {
+	message := &AppEventMessage{}
+	if json.Unmarshal(frame, message) != nil || message.EventID == "" || message.Stream == "" || message.Event == "" ||
+		message.AccountID == "" || message.OccurredAt.IsZero() || message.Data == nil {
+		return nil
+	}
+	message.setRaw(frame)
+	return message
+}
+
 // UnknownMessage is a message of a type this version does not know (or one it could not decode): it never ends a stream.
 type UnknownMessage struct {
 	streamBase
@@ -296,7 +356,7 @@ const (
 	StreamReasonNoScope        StreamReason = "no_scope"
 	StreamReasonInvalidGateway StreamReason = "invalid_gateway_url"
 	StreamReasonInvalidTimings StreamReason = "invalid_timings"
-	// A subscription of WithStreamSubscription asks for quotes and names no symbol.
+	// A subscription of WithStreamSubscription asks for quotes or bars and names no symbol, or for bars and names no timeframe.
 	StreamReasonInvalidSubscription StreamReason = "invalid_subscription"
 	// The gateway refused the only subscription there was (ErrStreamSubscriptionRefused).
 	StreamReasonSubscriptionRefused StreamReason = "subscription_refused"
@@ -427,7 +487,7 @@ func typeAtStart(frame []byte) string {
 	return string(rest[:end])
 }
 
-// decodeAs reads a frame as the message of its type, nil when the type is not one the client knows or the frame is not that message.
+// decodeAs reads a frame as the message of its type (an app event for any other type that has that shape), nil when the frame is none.
 func decodeAs(typ string, frame []byte) StreamMessage {
 	var message StreamMessage
 	switch typ {
@@ -443,6 +503,8 @@ func decodeAs(typ string, frame []byte) StreamMessage {
 		message = &PongMessage{}
 	case "quote":
 		message = &QuoteMessage{}
+	case "bar":
+		message = &BarMessage{}
 	case "order":
 		message = &OrderMessage{}
 	case "position":
@@ -460,13 +522,16 @@ func decodeAs(typ string, frame []byte) StreamMessage {
 	case "goodbye":
 		message = &GoodbyeMessage{}
 	default:
-		return nil
+		return decodeAppEvent(frame)
 	}
 	read := frame
 	if typ == "hello" || typ == "reauthorized" {
 		read = withoutUnreadableExpiry(frame)
 	}
 	if err := json.Unmarshal(read, message); err != nil {
+		return nil
+	}
+	if bar, ok := message.(*BarMessage); ok && (bar.Data.Symbol == "" || bar.Data.Time.IsZero()) {
 		return nil
 	}
 	message.(rawSetter).setRaw(frame)

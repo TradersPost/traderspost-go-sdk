@@ -3,7 +3,7 @@ TradersPost API
 
 The TradersPost API is a thin, versioned layer over the same actions the TradersPost app and MCP server use.  **Authentication.** Send `Authorization: Bearer <token>`. A token is either a personal API token made in the account settings, or an OAuth access token. A token acts for one account and carries the scopes it was given. The API is part of the Basic plan and above: a call for an account on a lower plan is refused with 402 `api_plan_required`. This holds for the person who connects an OAuth app too. An OAuth app made in the account settings works for its owner's account alone until the owner is on the Pro plan or above: a call by anyone else is refused with 402 `api_app_plan_required`.  **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.  **Lists** return `{ \"data\": [...], \"pagination\": { \"limit\", \"has_more\", \"next_cursor\" } }`. Pass `next_cursor` back as `cursor`.  **Writes** accept an `Idempotency-Key` header and, where noted, `?dry_run=true` to preview. A write that may be a dry run always answers `{ \"dry_run\", \"result\", \"preview\" }`: `result` is what it did and `preview` is null, or with `dry_run=true` `preview` is what it would do and `result` is null.  Names are `snake_case`, times are ISO 8601 in UTC, and decimal amounts are strings.
 
-API version: 1.0.0
+API version: 0.0.4
 Contact: support@traderspost.io
 */
 
@@ -61,6 +61,112 @@ type BrokerCapabilities struct {
 	SupportedModifyFields []ModifiableOrderField `json:"supported_modify_fields"`
 	// Whether the broker answers a modify with a new order id, so later reads and cancels use the new one.
 	ModifyReturnsNewOrderId bool `json:"modify_returns_new_order_id"`
+	// Whether the broker reports the cash of an account. When this and `supports_account_buying_power` are both false, `GET /v1/connection-accounts/{id}/broker-account` is refused with `broker_account_not_reported`; when only this is false, its `cash` is null.
+	SupportsAccountCashBalance bool `json:"supports_account_cash_balance"`
+	// Whether the broker reports the buying power of an account. When false, `buying_power` of `GET /v1/connection-accounts/{id}/broker-account` is null.
+	SupportsAccountBuyingPower bool `json:"supports_account_buying_power"`
+	// Whether the broker reports the profit and loss of a position. When false, work it out from a quote and the average entry price, when the broker reports that.
+	SupportsPositionPl bool `json:"supports_position_pl"`
+	// Whether the broker reports the profit and loss of a position for the day.
+	SupportsPositionDayPl bool `json:"supports_position_day_pl"`
+	// Whether the broker reports the average entry price of a position. When false, `average_entry_price` of a position is null.
+	SupportsPositionAverageEntryPrice bool `json:"supports_position_average_entry_price"`
+	// Whether the broker can cancel every open order of an account at once, which a call with no filter does. When false, `DELETE /v1/connection-accounts/{id}/orders` is refused with `too_many_orders` when it matches more than 5 orders.
+	SupportsBulkCancelOrders bool `json:"supports_bulk_cancel_orders"`
+	// Whether the broker can close every position of an account at once, which a call with no filter does. When false, `DELETE /v1/connection-accounts/{id}/positions` is refused with `too_many_positions` when it matches more than 5 positions.
+	SupportsBulkClosePositions bool `json:"supports_bulk_close_positions"`
+	// Whether the broker streams quotes. It is a setting of the broker, the same for every asset class. False for TradersPost Paper, which has no quotes of its own: its accounts stream those of a market data source. The `channels` of a streaming session say what one account streams.
+	SupportsLiveQuotes bool `json:"supports_live_quotes"`
+	// Whether the broker streams the order updates of an account. It can differ by mode: the `channels` of a streaming session say what one account streams.
+	SupportsLiveTradeUpdates bool `json:"supports_live_trade_updates"`
+	// Whether the broker reports the day profit and loss of an account. When false, `previous_equity` of `GET /v1/connection-accounts/{id}/broker-account` is null.
+	SupportsAccountDayPl bool `json:"supports_account_day_pl"`
+	// Whether the broker reports the open profit and loss of an account. Even when true, `unrealized_pl` of `GET /v1/connection-accounts/{id}/broker-account` is null for a broker that does not send it with the account: add up the positions instead.
+	SupportsAccountOpenPl bool `json:"supports_account_open_pl"`
+	// Whether the broker reports the trailing drawdown of an account, as platforms of prop firms do. `GET /v1/connection-accounts/{id}/broker-account` does not return it.
+	SupportsAccountTrailingDrawdown bool `json:"supports_account_trailing_drawdown"`
+	// Whether the equity the broker reports already has the open profit and loss of the positions in it.
+	EquityIncludesOpenPl bool `json:"equity_includes_open_pl"`
+	// Whether the broker reports orders that are filled, canceled, rejected or expired.
+	SupportsClosedOrders bool `json:"supports_closed_orders"`
+	// Whether TradersPost can read the single fills of an order from the broker, and not only its filled quantity and average price.
+	SupportsFills bool `json:"supports_fills"`
+	// Whether the broker can be asked for one order by its id. When false, TradersPost finds the order in the orders the broker lists.
+	SupportsOrderById bool `json:"supports_order_by_id"`
+	// Whether the broker can cancel the open orders of a position in the request that closes it.
+	SupportsCancelOrdersOnClose bool `json:"supports_cancel_orders_on_close"`
+	// Whether the broker reports the fees of an order, in at least one mode.
+	ReportsOrderFees bool `json:"reports_order_fees"`
+	// The modes in which a broker that reports the fees of an order does not.
+	ModesWithoutOrderFees []TradingMode `json:"modes_without_order_fees"`
+	// The statuses an order at the broker can have.
+	SupportedOrderStatuses []OrderStatus `json:"supported_order_statuses"`
+	// The order types that can open a position, for the asset class when one was asked about.
+	SupportedEntryOrderTypes []OrderType `json:"supported_entry_order_types"`
+	// The order types that can open a short position, for the asset class when one was asked about. Empty when the broker accepts no short sales.
+	SupportedShortOrderTypes []OrderType `json:"supported_short_order_types"`
+	// The time in force values an open order can be changed to. Empty when the broker cannot change it.
+	SupportedModifyTimeInForces []TimeInForce `json:"supported_modify_time_in_forces"`
+	// The statuses in which the broker refuses to modify an order that is still open.
+	NonModifiableOrderStatuses []OrderStatus `json:"non_modifiable_order_statuses"`
+	// The order types the broker cannot modify, whatever their status.
+	NonModifiableOrderTypes []OrderType `json:"non_modifiable_order_types"`
+	// The smallest trailing stop percent the broker accepts. Null when TradersPost knows of no limit, or the broker takes no trailing stop for the asset class. A decimal string.
+	TrailingStopMinPercent *string `json:"trailing_stop_min_percent"`
+	// The largest trailing stop percent the broker accepts. Null when TradersPost knows of no limit, or the broker takes no trailing stop for the asset class. A decimal string.
+	TrailingStopMaxPercent *string `json:"trailing_stop_max_percent"`
+	// Whether a trailing stop percent must be a whole number.
+	TrailingStopWholePercent bool `json:"trailing_stop_whole_percent"`
+	// The most decimal places a quantity can have. 0 when the broker accepts whole quantities only.
+	FractionalMaxDecimals int32 `json:"fractional_max_decimals"`
+	// The smallest order value the broker accepts for the asset class asked about, in US dollars. Null when TradersPost knows of no minimum, or no asset class was asked about. A decimal string.
+	MinOrderNotional *string `json:"min_order_notional"`
+	// The currencies a crypto pair can be quoted in, such as USD or USDT. Empty for a broker with no choice of one.
+	SupportedQuoteCurrencies []QuoteCurrency `json:"supported_quote_currencies"`
+	// The quote currency of a crypto symbol that names none, unless the connection sets another. Null for a broker with no choice of one.
+	DefaultQuoteCurrency *QuoteCurrency `json:"default_quote_currency"`
+	// Whether an extended hours order can be good until canceled. False when the broker takes no extended hours order, or no `gtc` order, for the asset class.
+	SupportsGtcExtendedHours bool `json:"supports_gtc_extended_hours"`
+	// Whether a market order can be good until canceled. False when the broker takes no `gtc` order for the asset class.
+	SupportsGtcMarket bool `json:"supports_gtc_market"`
+	// Whether an order that opens a short position can be good until canceled. False when the broker cannot short, or takes no `gtc` order, for the asset class.
+	SupportsGtcSellShort bool `json:"supports_gtc_sell_short"`
+	// Whether the broker holds an order sent while the market is closed until it opens. When false, the broker may refuse it.
+	SupportsQueueingAfterClose bool `json:"supports_queueing_after_close"`
+	// Whether the broker takes several orders or cancels at the same time. When false, TradersPost sends them one after another.
+	SupportsMultipleOrdersAtOnce bool `json:"supports_multiple_orders_at_once"`
+	// Whether a strategy subscription at the broker can submit its trades without approval.
+	SupportsAutoSubmit bool `json:"supports_auto_submit"`
+	// The asset classes in which one order can close a position and open the other side.
+	NettingAssetClasses []AssetClass `json:"netting_asset_classes"`
+	// The mode TradersPost uses for the broker when none is chosen.
+	DefaultMode TradingMode `json:"default_mode"`
+	// Whether a person chooses paper or live when they connect the broker.
+	RequiresModeChoice bool `json:"requires_mode_choice"`
+	// Whether one connection to the broker has both paper and live.
+	SupportsBothModes bool `json:"supports_both_modes"`
+	// Whether a connection to the broker can be the market data source of a TradersPost Paper account.
+	IsMarketDataSource bool `json:"is_market_data_source"`
+	// The support email address of the broker. Null when TradersPost has none.
+	SupportEmail *string `json:"support_email"`
+	// The symbol TradersPost starts with for the asset class asked about, such as ETH-USD. Null when the broker has none, or no asset class was asked about.
+	DefaultSymbol *string `json:"default_symbol"`
+	// Whether an account at the broker can subscribe to a strategy of another TradersPost account.
+	SupportsStrategySubscribing bool `json:"supports_strategy_subscribing"`
+	// Whether such a subscription can submit its trades without approval.
+	SupportsStrategySubscribingAutoSubmit bool `json:"supports_strategy_subscribing_auto_submit"`
+	// The asset classes the broker streams quotes of.
+	LiveQuoteAssetClasses []TickerAssetClass `json:"live_quote_asset_classes"`
+	// The modes the broker streams quotes in.
+	LiveQuoteModes []TradingMode `json:"live_quote_modes"`
+	// The modes in which the streamed quotes of the broker are not real time.
+	DelayedLiveQuoteModes []TradingMode `json:"delayed_live_quote_modes"`
+	// The modes the broker streams the order updates of an account in.
+	LiveTradeUpdateModes []TradingMode `json:"live_trade_update_modes"`
+	// The asset classes `GET /v1/connection-accounts/{id}/bars` has candlesticks of at the broker. For any other it is refused with `bars_not_available`. For TradersPost Paper these are the ones of TradersPost's market data: an account with a market data source of its own has those of that source.
+	HistoricalBarAssetClasses []TickerAssetClass `json:"historical_bar_asset_classes"`
+	// The asset classes the broker streams candlesticks of, in the modes it streams real-time quotes in. Empty for TradersPost Paper, whose accounts stream those of a market data source. The `channels` of a streaming session say whether one account streams `bars`.
+	LiveBarAssetClasses []TickerAssetClass `json:"live_bar_asset_classes"`
 }
 
 // MarshalJSON writes the model: a field that is nil and optional is left out, a nullable one told so with its Set...Null method is a null.

@@ -8,21 +8,21 @@ import (
 )
 
 const (
-	// sharedSessionWindow is how long after a session was opened for one endpoint the other endpoint of the client may take its ticket.
+	// sharedSessionWindow is how long after a session was opened for one endpoint another endpoint of the client may take its ticket.
 	sharedSessionWindow = 10 * time.Second
 	// sharedTicketLeft is how much life a ticket must have left to be handed out.
 	sharedTicketLeft = 10 * time.Second
 )
 
 // sessionSharer is what a Stream asks of the sessions of a client (client.Streaming is one): a session for one endpoint, which the
-// client may have opened a moment ago for the other endpoint. Any other StreamSessions opens a session for every connection.
+// client may have opened a moment ago for another endpoint. Any other StreamSessions opens a session for every connection.
 type sessionSharer interface {
 	openFor(ctx context.Context, endpoint StreamEndpoint, now func() time.Time) (*StreamingSession, error)
 }
 
-// sharedStreaming is Client.Streaming: the generated group, and the one session request that the market and the trading stream of a
-// client share. One response holds a ticket for each endpoint; a ticket is used once, by its own endpoint, so the second stream to
-// connect takes the ticket the first left unused, if it asks within sharedSessionWindow and the ticket has more than sharedTicketLeft
+// sharedStreaming is Client.Streaming: the generated group, and the one session request that the streams of a client share.
+// One response holds a ticket for each endpoint; a ticket is used once, by its own endpoint, so a later stream of another endpoint
+// takes the ticket the first left unused, if it asks within sharedSessionWindow and the ticket has more than sharedTicketLeft
 // left. Open itself (the call of a caller, and the renewal of a session) always makes a request.
 type sharedStreaming struct {
 	StreamingAPI
@@ -40,8 +40,11 @@ type sharedStreaming struct {
 }
 
 func endpointOf(session *StreamingSession, endpoint StreamEndpoint) *StreamingEndpoint {
-	if endpoint == MarketStream {
+	switch endpoint {
+	case MarketStream:
 		return session.Endpoints.Market
+	case EventsStream:
+		return session.Endpoints.Events
 	}
 	return session.Endpoints.Trading
 }
@@ -84,13 +87,14 @@ func (s *sharedStreaming) openFor(ctx context.Context, endpoint StreamEndpoint, 
 		if err != nil || session == nil {
 			return // a failed request is not kept
 		}
-		// The other endpoint can take its ticket only if the session says when it ends.
-		other := MarketStream
-		if endpoint == MarketStream {
-			other = TradingStream
-		}
-		if ticket := endpointOf(session, other); ticket != nil && !ticket.ExpiresAt.IsZero() {
-			s.session, s.opened, s.taken = session, started, map[StreamEndpoint]bool{endpoint: true}
+		// Another endpoint can take its ticket only if the session says when it ends.
+		for _, other := range []StreamEndpoint{MarketStream, TradingStream, EventsStream} {
+			if other == endpoint {
+				continue
+			}
+			if ticket := endpointOf(session, other); ticket != nil && !ticket.ExpiresAt.IsZero() {
+				s.session, s.opened, s.taken = session, started, map[StreamEndpoint]bool{endpoint: true}
+			}
 		}
 	}()
 	if session, err = s.StreamingAPI.Open(ctx, nil); err != nil {

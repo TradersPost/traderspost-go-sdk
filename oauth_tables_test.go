@@ -360,6 +360,7 @@ func TestThePublicNamesAreTheOnesOfTheManifest(t *testing.T) {
 		"ParseCallback":           ParseCallback,
 		"Exchange":                (*OAuth).Exchange,
 		"Refresh":                 (*OAuth).Refresh,
+		"Revoke":                  (*OAuth).Revoke,
 		"Register":                (*OAuth).Register,
 		"JSON":                    ClientMetadataDocument.JSON,
 		"DefaultScopes":           DefaultScopes,
@@ -428,7 +429,7 @@ func TestThePublicNamesAreTheOnesOfTheManifest(t *testing.T) {
 	}
 
 	// The scopes, with their strings, and the defaults helper.
-	scopes := map[string]Scope{"ScopeReadAccount": ScopeReadAccount, "ScopeReadTrading": ScopeReadTrading, "ScopeWriteConfig": ScopeWriteConfig, "ScopeWriteTradingPaper": ScopeWriteTradingPaper, "ScopeWriteTradingLive": ScopeWriteTradingLive, "ScopeStreamMarket": ScopeStreamMarket, "ScopeStreamTrading": ScopeStreamTrading}
+	scopes := map[string]Scope{"ScopeReadAccount": ScopeReadAccount, "ScopeReadTrading": ScopeReadTrading, "ScopeWriteConfig": ScopeWriteConfig, "ScopeWriteTradingPaper": ScopeWriteTradingPaper, "ScopeWriteTradingLive": ScopeWriteTradingLive, "ScopeStreamMarket": ScopeStreamMarket, "ScopeStreamTrading": ScopeStreamTrading, "ScopeStreamEvents": ScopeStreamEvents}
 	listed := 0
 	for value, spellings := range api.Scopes {
 		name := spellings["go"]

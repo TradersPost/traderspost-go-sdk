@@ -11,6 +11,7 @@ import (
 // Every field is an interface, so a test can assign its own implementation of the groups the code under test uses.
 type Client struct {
 	Account            AccountAPI
+	Bars               BarsAPI
 	Brokers            BrokersAPI
 	ConnectionAccounts ConnectionAccountsAPI
 	Connections        ConnectionsAPI
@@ -29,6 +30,7 @@ type Client struct {
 func newClient(client *genAPIClient, token string) *Client {
 	return &Client{
 		Account:            &accountResource{api: client.Account, token: token},
+		Bars:               &barsResource{api: client.Bars, token: token},
 		Brokers:            &brokersResource{api: client.Brokers, token: token},
 		ConnectionAccounts: &connectionAccountsResource{api: client.ConnectionAccounts, token: token},
 		Connections:        &connectionsResource{api: client.Connections, token: token},
@@ -74,6 +76,139 @@ func (r *accountResource) Get(ctx context.Context, opts ...CallOption) (*Account
 	return result, nil
 }
 
+// BarsAPI is the operations of the "Bars" group: what `Client.Bars` holds.
+type BarsAPI interface {
+	// List: Get bars.
+	//
+	// The broker's own historical candlesticks of one symbol, oldest first, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Follow them with the `bars` channel of the stream for the same account, symbol, timeframe and session: a bar is identified by its `time` in both, so a bar the stream sends replaces the one here. Stock prices are adjusted for splits and not for dividends. A broker without bars of the symbol is a 422, and no other source is read in its place. An Alpaca connection made before TradersPost asked Alpaca for market data access has no bars until you connect it again: the error says so with `next_step` `reconnect`.
+	//
+	// Needs the `read:trading` scope.
+	List(ctx context.Context, id string, symbol string, timeframe BarTimeframe, params *ListConnectionAccountBarsParams, opts ...CallOption) (*BarList, error)
+
+	// ListMarketData: Get bars of a market data source.
+	//
+	// Historical candlesticks of one symbol from a market data source TradersPost streams itself, oldest first: for a chart that needs no broker connection. `source` is an id of `hello.sources` on the stream (`traderspost` or `massive`). Follow them with the `bars` channel of the stream for the same source, symbol, timeframe and session: a bar is identified by its `time` in both. Stocks, crypto and forex. Stock prices are adjusted for splits and not for dividends.
+	//
+	// Needs the `read:trading` scope.
+	ListMarketData(ctx context.Context, source string, symbol string, timeframe BarTimeframe, params *ListMarketDataBarsParams, opts ...CallOption) (*BarList, error)
+}
+
+type barsResource struct {
+	api   *genBarsService
+	token string
+}
+
+// ListConnectionAccountBarsParams are the optional parameters of List: a nil pointer leaves a parameter out.
+type ListConnectionAccountBarsParams struct {
+	// AssetClass: Only needed when the symbol alone is ambiguous: which kind of product the symbol is. us_equity (US stocks and ETFs), option (stock options), index (the index itself, such as SPX), index_options (index options such as SPX), futures, crypto, crypto_futures or forex. Left out, it is read from the format of the symbol.
+	AssetClass *TickerAssetClass
+	// Session: For stocks: `regular` (09:30 to 16:00 New York, the default) or `extended` hours too. Bars of a day and longer are always of regular hours. Other markets have one session, and ignore it.
+	Session *BarSessionChoice
+	// Start: Only bars that open at or after this RFC 3339 time, with an offset or Z (`2026-03-20T13:30:00Z`). Left out, as far back as `limit` needs.
+	Start *string
+	// End: Only bars that open before this RFC 3339 time. Left out, up to now, with the bar that is still forming. Send the `older_end` of an answer here to read the bars before it.
+	End *string
+	// Limit: The most bars to answer with, 2000 at most and 500 when left out. The newest of the range are kept.
+	Limit *int32
+	// Mode: Which side of the connection account to use: `paper` or `live`. Only needed for a legacy connection that has both a paper and a live account, where it is never defaulted. Otherwise leave it out.
+	Mode *TradingMode
+}
+
+func (p *ListConnectionAccountBarsParams) apply(request genApiListConnectionAccountBarsRequest) genApiListConnectionAccountBarsRequest {
+	if p == nil {
+		return request
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Session != nil {
+		request = request.Session(*p.Session)
+	}
+	if p.Start != nil {
+		request = request.Start(*p.Start)
+	}
+	if p.End != nil {
+		request = request.End(*p.End)
+	}
+	if p.Limit != nil {
+		request = request.Limit(*p.Limit)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	return request
+}
+
+// ListMarketDataBarsParams are the optional parameters of ListMarketData: a nil pointer leaves a parameter out.
+type ListMarketDataBarsParams struct {
+	// AssetClass: Only needed when the symbol alone is ambiguous: which kind of product the symbol is. us_equity (US stocks and ETFs), option (stock options), index (the index itself, such as SPX), index_options (index options such as SPX), futures, crypto, crypto_futures or forex. Left out, it is read from the format of the symbol.
+	AssetClass *TickerAssetClass
+	// Session: For stocks: `regular` (09:30 to 16:00 New York, the default) or `extended` hours too. Bars of a day and longer are always of regular hours. Other markets have one session, and ignore it.
+	Session *BarSessionChoice
+	// Start: Only bars that open at or after this RFC 3339 time, with an offset or Z (`2026-03-20T13:30:00Z`). Left out, as far back as `limit` needs.
+	Start *string
+	// End: Only bars that open before this RFC 3339 time. Left out, up to now, with the bar that is still forming. Send the `older_end` of an answer here to read the bars before it.
+	End *string
+	// Limit: The most bars to answer with, 2000 at most and 500 when left out. The newest of the range are kept.
+	Limit *int32
+}
+
+func (p *ListMarketDataBarsParams) apply(request genApiListMarketDataBarsRequest) genApiListMarketDataBarsRequest {
+	if p == nil {
+		return request
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Session != nil {
+		request = request.Session(*p.Session)
+	}
+	if p.Start != nil {
+		request = request.Start(*p.Start)
+	}
+	if p.End != nil {
+		request = request.End(*p.End)
+	}
+	if p.Limit != nil {
+		request = request.Limit(*p.Limit)
+	}
+	return request
+}
+
+func (r *barsResource) List(ctx context.Context, id string, symbol string, timeframe BarTimeframe, params *ListConnectionAccountBarsParams, opts ...CallOption) (*BarList, error) {
+	if err := checkIDs(id); err != nil {
+		return nil, err
+	}
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.ListConnectionAccountBars(withToken(ctx, r.token), id).Symbol(symbol).Timeframe(timeframe))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *barsResource) ListMarketData(ctx context.Context, source string, symbol string, timeframe BarTimeframe, params *ListMarketDataBarsParams, opts ...CallOption) (*BarList, error) {
+	if err := checkIDs(source); err != nil {
+		return nil, err
+	}
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.ListMarketDataBars(withToken(ctx, r.token), source).Symbol(symbol).Timeframe(timeframe))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
 // BrokersAPI is the operations of the "Brokers" group: what `Client.Brokers` holds.
 type BrokersAPI interface {
 	// Get: Get a broker.
@@ -85,7 +220,7 @@ type BrokersAPI interface {
 
 	// GetCapabilities: Get what a broker supports.
 	//
-	// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.
+	// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it, and what the broker reports about accounts, positions and orders, its limits, what it does in bulk, what it streams and how it is connected, so a client knows before it asks. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.
 	//
 	// Needs the `read:account` scope.
 	GetCapabilities(ctx context.Context, id string, params *GetBrokerCapabilitiesParams, opts ...CallOption) (*BrokerCapabilities, error)
@@ -339,7 +474,7 @@ type ConnectionAccountsAPI interface {
 
 	// GetBrokerAccount: Get the broker account.
 	//
-	// The broker's own live view of the account of a connection account: its type, cash, equity, buying power and the balance per currency, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Every amount is a decimal string in US dollars. A figure the broker does not report is null, never a zero that reads as an empty account: `cash` for a broker that does not report cash, `buying_power` for one that does not report buying power. A broker that reports neither is a 422.
+	// The broker's own live view of the account of a connection account: its type, cash, equity, buying power and the balance per currency, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Every amount is a decimal string in US dollars. A figure the broker does not report is null, never a zero that reads as an empty account: `cash` for a broker that does not report cash, `previous_equity` for one that does not report the day's P&L of the account, `unrealized_pl` for one that does not send the open P&L with the account (add up the `unrealized_pl` of its positions instead), `opened_at` for one that does not send the date, `buying_power` for one that does not report buying power. A broker that reports neither cash nor buying power is a 422.
 	//
 	// Needs the `read:trading` scope.
 	GetBrokerAccount(ctx context.Context, id string, params *GetConnectionAccountBrokerAccountParams, opts ...CallOption) (*BrokerAccount, error)
@@ -2603,14 +2738,14 @@ func (r *positionsResource) ListAll(ctx context.Context, id string, params *List
 type QuotesAPI interface {
 	// Get: Get a quote.
 	//
-	// The broker's own current quote of one symbol, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). `symbol` is a query parameter, so a space, a slash or a `!` in it is allowed once the URL is encoded. It works for stocks, OCC options, index options, futures and crypto. `bid`, `ask`, `last` and `mark` are decimal strings, null when the broker sent none; a broker that reports only a last price repeats it as bid and ask. `time` is when the broker says the quote was made and `status` says whether it is `realtime` or `delayed` (`unknown` when the broker does not say): compare `time` with the clock to judge how fresh it is. A broker without a quote API is a 422 and a symbol it has no quote for a 404, never a guessed price.
+	// The current quote of one symbol from the broker connection, read now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). `symbol` is a query parameter, so a space, a slash or a `!` in it is allowed once the URL is encoded. It works for stocks, OCC options, index options, futures and crypto. `bid`, `ask`, `last` and `mark` are decimal strings, null when the broker sent none; a broker that reports only a last price repeats it as bid and ask. `quoted_at` is when the source says the quote was made and `status` says whether it is `realtime` or `delayed` (`unknown` when the source does not say): compare `quoted_at` with the clock to judge how fresh it is. `source` says who priced it: the broker, or the market data used in its place. That is `massive` for Webull, and for Interactive Brokers when its quote is delayed or missing. A TradersPost Paper account has no broker quote: it answers from the market data source you saved on it, else with `massive` for stocks and crypto and `alpaca` for options. Futures, indexes and index options have no quote there (`404` `quote_not_found`) unless the source you saved covers them. The stream can answer differently for the same symbol: while the broker's quote is delayed, it sends TradersPost's own market data in its place, with `source` `traderspost`. A broker without a quote API is a 422 and a symbol it has no quote for a 404, never a guessed price.
 	//
 	// Needs the `read:trading` scope.
 	Get(ctx context.Context, id string, symbol string, params *GetConnectionAccountQuoteParams, opts ...CallOption) (*Quote, error)
 
 	// List: Get quotes.
 	//
-	// The broker's own current quotes of up to 25 symbols in one read, read from the broker now (never cached, so it counts once against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Each quote is the same object as `GET .../quote`. A symbol the broker has no quote for is not an error: it is listed in `missing`, and the quotes it did return still come back, in the order asked. A symbol asked twice is quoted once. A broker without a quote API is a 422, and a symbol that cannot be read, or more than 25, a 422 on `symbols`.
+	// The current quotes of up to 25 symbols from the broker connection in one read, read now (never cached, so it counts once against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Each quote is the same object as `GET .../quote`. A symbol the broker has no quote for is not an error: it is listed in `missing`, and the quotes it did return still come back, in the order asked. A symbol asked twice is quoted once. A broker without a quote API is a 422, and a symbol that cannot be read, or more than 25, a 422 on `symbols`.
 	//
 	// Needs the `read:trading` scope.
 	List(ctx context.Context, id string, symbols string, params *ListConnectionAccountQuotesParams, opts ...CallOption) (*QuoteList, error)
@@ -3925,9 +4060,9 @@ func (r *strategiesResource) PreviewUpdate(ctx context.Context, id string, body 
 type StreamingAPI interface {
 	// Open: Open a streaming session.
 	//
-	// Opens the real-time connections of an API client. It answers with one endpoint for each kind of data the credential's scopes allow, each with its own `url` (use it exactly as given, it can change) and `ticket`: `endpoints.market` (`stream:market`) carries quotes, for broker accounts, TradersPost Paper accounts and market data sources, and `endpoints.trading` (`stream:trading`) carries the orders and positions of broker accounts. A credential with only one of the scopes gets only that endpoint. Open one WebSocket on each endpoint you use, with the ticket of that endpoint within 60 seconds: as `Authorization: Bearer <ticket>` on the upgrade, or, from a browser, which cannot set headers, as the subprotocol `ticket.<ticket>` next to `traderspost.v1`. A ticket is single use, is accepted only on its own endpoint and is never placed in the URL. The API credential itself is never sent to the stream. Both endpoints speak the same protocol; a channel sent to the endpoint that does not carry it is refused with `wrong_endpoint`. Leave `accounts` out to list every broker account of the account that the credential may read (accounts connected later are added), or name the ones you want listed: the selection shapes the `accounts` and `limits` of this answer only, and does not restrict what a socket can stream, which its own `accounts` subscription decides. It needs the `stream:market` scope for quotes, the `stream:trading` scope for orders and positions, or both; a credential with neither is refused. A TradersPost Paper account is a streamable account like any other, but it carries the `quotes` channel only (TradersPost has no orders or positions stream for it): it is listed in `accounts` with `channels: ["quotes"]`, you subscribe to its quotes by its id, and its quotes come from the market data source saved on it, else from TradersPost's own market data. Orders and positions need a broker account that streams, such as that broker's own paper account; `endpoints.trading` is opened only when an account carries them. With the `stream:market` scope a session is opened even for an account with no connection at all, with `accounts` empty, for TradersPost's own market data (`sources`). The answer is `422` `no_streamable_accounts` only for a credential with `stream:trading` alone when no broker account can stream orders and positions. A session lasts about 15 minutes (`hello.expires_at` says exactly when): before it ends, call this again for new tickets and send each as `reauthorize` on its endpoint. A connection that never subscribed is closed after 120 seconds, one that pings with an `id` is closed after 60 seconds with nothing subscribed or about 75 of silence (`4410`): connect again when you have something to watch. The limits in the answer (`max_message_bytes` included) come from the plan: `max_connections` applies to each endpoint on its own and `max_symbols` to the market endpoint. Read them rather than building them in. The stream protocol is documented in the Streaming guide and its AsyncAPI document.
+	// Opens the real-time connections of an API client. It answers with one endpoint for each kind of data the credential's scopes allow, each with its own `url` (use it exactly as given, it can change) and `ticket`: `endpoints.market` (`stream:market`) carries quotes and bars, for broker accounts, TradersPost Paper accounts and market data sources, and `endpoints.trading` (`stream:trading`) carries the orders and positions of broker accounts, and `endpoints.events` (`stream:events`) carries the account's app events (such as signals and trades). A credential gets only the endpoints its scopes allow. Open one WebSocket on each endpoint you use, with the ticket of that endpoint within 60 seconds: as `Authorization: Bearer <ticket>` on the upgrade, or, from a browser, which cannot set headers, as the subprotocol `ticket.<ticket>` next to `traderspost.v1`. A ticket is single use, is accepted only on its own endpoint and is never placed in the URL. The API credential itself is never sent to the stream. Every endpoint speaks the same protocol; a channel sent to the endpoint that does not carry it is refused with `wrong_endpoint`. Leave `accounts` out to list every broker account of the account that the credential may read (accounts connected later are added), or name the ones you want listed: the selection shapes the `accounts` and `limits` of this answer only, and does not restrict what a socket can stream, which its own `accounts` subscription decides. It needs the `stream:market` scope for quotes and bars, the `stream:trading` scope for orders and positions, or the `stream:events` scope for events; a credential with none of them is refused. A TradersPost Paper account is a streamable account like any other, but it carries the `quotes` and `bars` channels only (TradersPost has no orders or positions stream for it): it is listed in `accounts` with `channels: ["quotes", "bars"]`, you subscribe to its quotes and bars by its id, and they come from the market data source saved on it, else from TradersPost's own market data. Orders and positions need a broker account that streams, such as that broker's own paper account; `endpoints.trading` is opened only when an account carries them. With the `stream:market` scope a session is opened even for an account with no connection at all, with `accounts` empty, for TradersPost's own market data (`sources`). The answer is `422` `no_streamable_accounts` only for a credential with `stream:trading` alone when no broker account can stream orders and positions. A session lasts about 15 minutes (`hello.expires_at` says exactly when): before it ends, call this again for new tickets and send each as `reauthorize` on its endpoint. A connection that never subscribed is closed after 120 seconds, one that pings with an `id` is closed after 60 seconds with nothing subscribed or about 75 of silence (`4410`): connect again when you have something to watch. The events endpoint closes only a connection that never subscribed, with no `goodbye`. The limits in the answer (`max_message_bytes` included) come from the plan: `max_connections` applies to each endpoint on its own and `max_symbols` to the market endpoint. The events endpoint instead has fixed limits of 10 subscriptions a connection and 20 connections an account. Read them rather than building them in. The stream protocol is documented in the Streaming guide and its AsyncAPI document.
 	//
-	// Needs, by what the call acts on, one of: `stream:market`; `stream:trading`.
+	// Needs, by what the call acts on, one of: `stream:market`; `stream:trading`; `stream:events`.
 	Open(ctx context.Context, body *CreateStreamingSessionInput, opts ...CallOption) (*StreamingSession, error)
 }
 
@@ -3968,7 +4103,7 @@ type SubscriptionsAPI interface {
 
 	// Create: Create a subscription.
 	//
-	// Connects a strategy to a broker account: one of your own, or one of another account that you may subscribe to (list those with `GET /v1/strategies?owned=false`: the owner made it subscribable, and it is public, unlisted (reached by its id) or shared with you). Any other strategy is `strategy_unavailable`. Another account's strategy needs a broker that allows subscribing to other accounts' strategies, and the subscription is still yours: its settings, the broker account it trades through and whether it is on are yours to change, and it is turned off if the owner removes your access or stops sharing the strategy. A live subscription also needs the write:trading:live scope, and a paper subscription that submits its own orders the write:trading:paper scope. Send `enabled` as false to create it disabled. With `dry_run=true` nothing is saved and the answer is not the subscription: it is `would_create`, with the strategy_id, connection_account_id, mode and enabled as read, the settings as sent in `fields`, and `dropped_exit_legs`; there is no id and no trade_configuration. When the broker cannot attach the strategy's exit orders to entry orders the subscription is created without them and `dropped_exit_legs` says which. There is no check against a duplicate: a create that runs twice makes two subscriptions, and each signal then trades twice. Send an Idempotency-Key when you may retry: a retry with it gets the first answer back, a refusal (a 4xx answer) does not use the key up, and any other failure keeps it, so the same key is refused with 409: list the subscriptions first, and only if it was not created send it again with a new key.
+	// Connects a strategy to a broker account: one of your own, or one of another account that you may subscribe to (list those with `GET /v1/strategies?owned=false`: the owner made it subscribable, and it is public, unlisted (reached by its id) or shared with you). Any other strategy is `strategy_unavailable`. Another account's strategy needs a broker that allows subscribing to other accounts' strategies, and the subscription is still yours: its settings, the broker account it trades through and whether it is on are yours to change, and it is turned off if the owner removes your access or stops sharing the strategy. A live subscription also needs the write:trading:live scope, and a paper subscription that submits its own orders the write:trading:paper scope. Send `enabled` as false to create it disabled. With `dry_run=true` nothing is saved and the answer is not the subscription: it is `would_create`, with the strategy_id, connection_account_id, mode and enabled as read, the settings as sent in `fields`, `dropped_exit_legs` and `warnings`; there is no id and no trade_configuration. When the broker cannot attach the strategy's exit orders to entry orders the subscription is created without them and `dropped_exit_legs` says which. Without `auto_submit` each trade waits for a person to approve it, and `warnings` says so. There is no check against a duplicate: a create that runs twice makes two subscriptions, and each signal then trades twice. Send an Idempotency-Key when you may retry: a retry with it gets the first answer back, a refusal (a 4xx answer) does not use the key up, and any other failure keeps it, so the same key is refused with 409: list the subscriptions first, and only if it was not created send it again with a new key.
 	//
 	// Needs the `write:config` scope.
 	//
@@ -3977,7 +4112,7 @@ type SubscriptionsAPI interface {
 
 	// PreviewCreate: Create a subscription, as a dry run: it answers what Create would do and changes nothing.
 	//
-	// Connects a strategy to a broker account: one of your own, or one of another account that you may subscribe to (list those with `GET /v1/strategies?owned=false`: the owner made it subscribable, and it is public, unlisted (reached by its id) or shared with you). Any other strategy is `strategy_unavailable`. Another account's strategy needs a broker that allows subscribing to other accounts' strategies, and the subscription is still yours: its settings, the broker account it trades through and whether it is on are yours to change, and it is turned off if the owner removes your access or stops sharing the strategy. A live subscription also needs the write:trading:live scope, and a paper subscription that submits its own orders the write:trading:paper scope. Send `enabled` as false to create it disabled. With `dry_run=true` nothing is saved and the answer is not the subscription: it is `would_create`, with the strategy_id, connection_account_id, mode and enabled as read, the settings as sent in `fields`, and `dropped_exit_legs`; there is no id and no trade_configuration. When the broker cannot attach the strategy's exit orders to entry orders the subscription is created without them and `dropped_exit_legs` says which. There is no check against a duplicate: a create that runs twice makes two subscriptions, and each signal then trades twice. Send an Idempotency-Key when you may retry: a retry with it gets the first answer back, a refusal (a 4xx answer) does not use the key up, and any other failure keeps it, so the same key is refused with 409: list the subscriptions first, and only if it was not created send it again with a new key.
+	// Connects a strategy to a broker account: one of your own, or one of another account that you may subscribe to (list those with `GET /v1/strategies?owned=false`: the owner made it subscribable, and it is public, unlisted (reached by its id) or shared with you). Any other strategy is `strategy_unavailable`. Another account's strategy needs a broker that allows subscribing to other accounts' strategies, and the subscription is still yours: its settings, the broker account it trades through and whether it is on are yours to change, and it is turned off if the owner removes your access or stops sharing the strategy. A live subscription also needs the write:trading:live scope, and a paper subscription that submits its own orders the write:trading:paper scope. Send `enabled` as false to create it disabled. With `dry_run=true` nothing is saved and the answer is not the subscription: it is `would_create`, with the strategy_id, connection_account_id, mode and enabled as read, the settings as sent in `fields`, `dropped_exit_legs` and `warnings`; there is no id and no trade_configuration. When the broker cannot attach the strategy's exit orders to entry orders the subscription is created without them and `dropped_exit_legs` says which. Without `auto_submit` each trade waits for a person to approve it, and `warnings` says so. There is no check against a duplicate: a create that runs twice makes two subscriptions, and each signal then trades twice. Send an Idempotency-Key when you may retry: a retry with it gets the first answer back, a refusal (a 4xx answer) does not use the key up, and any other failure keeps it, so the same key is refused with 409: list the subscriptions first, and only if it was not created send it again with a new key.
 	//
 	// Needs the `write:config` scope.
 	//
@@ -4284,7 +4419,7 @@ type ListSubscriptionsParams struct {
 	Enabled *bool
 	// OrderBy: How to order the subscriptions: name, newest_first, last_updated. Left out, the order the account user saved in the app.
 	OrderBy *ListOrderBy
-	// Fields: Only these members of each of the subscriptions: a comma separated list of top-level member names (id, name, strategy_id, connection_account_id, enabled, paused, auto_submit, entry_locked, entry_lock_until, mode, allow_any_ticker, tickers, asset_class, trade_configuration, dropped_exit_legs, created_at, updated_at, app_url). `id` is always included. A name that is not a member is a 422 that lists them. Left out, every member. Send it with every page: the cursor does not carry it. A member left out is not worked out, so a list of `id` and `name` is lighter than the full one.
+	// Fields: Only these members of each of the subscriptions: a comma separated list of top-level member names (id, name, strategy_id, connection_account_id, enabled, paused, auto_submit, entry_locked, entry_lock_until, mode, allow_any_ticker, tickers, asset_class, trade_configuration, dropped_exit_legs, warnings, created_at, updated_at, app_url). `id` is always included. A name that is not a member is a 422 that lists them. Left out, every member. Send it with every page: the cursor does not carry it. A member left out is not worked out, so a list of `id` and `name` is lighter than the full one.
 	Fields *string
 	// Limit: How many items one page holds.
 	Limit *int32

@@ -33,13 +33,15 @@ const (
 	ScopeWriteTradingLive  Scope = "write:trading:live"
 	ScopeStreamMarket      Scope = "stream:market"
 	ScopeStreamTrading     Scope = "stream:trading"
+	// ScopeStreamEvents is the events endpoint of the stream (app events). It is not in DefaultScopes: ask for it on purpose.
+	ScopeStreamEvents Scope = "stream:events"
 )
 
 // DefaultAuthorizationURL is the sign-in page of the production API.
 const DefaultAuthorizationURL = "https://app.traderspost.io/oauth/authorize"
 
-// DefaultScopes are the scopes to ask for when the app has no reason to ask for more: everything except trading with real money, which an
-// app asks for on purpose with ScopeWriteTradingLive.
+// DefaultScopes are the scopes to ask for when the app has no reason to ask for more: everything except trading with real money and app
+// events, which an app asks for on purpose with ScopeWriteTradingLive and ScopeStreamEvents.
 func DefaultScopes() []Scope {
 	return []Scope{ScopeReadAccount, ScopeReadTrading, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeStreamMarket, ScopeStreamTrading}
 }
@@ -116,7 +118,8 @@ const (
 
 // OAuthConfig is the app and the server the OAuth helpers talk for.
 type OAuthConfig struct {
-	// BaseURL is the API address (DefaultBaseURL when empty). The token and registration endpoints are found under it unless named below.
+	// BaseURL is the API address (DefaultBaseURL when empty). The token, registration and revocation endpoints are found under
+	// it unless named below.
 	BaseURL string
 	// ClientID is the app: a registered id, or the https address of its client metadata document.
 	ClientID string
@@ -132,11 +135,12 @@ type OAuthConfig struct {
 	// CABundle is the path of a PEM file of certificate authorities to trust besides the system's, as WithCABundle of the client. With an
 	// HTTPClient, its Transport must be an *http.Transport (or nil), which is copied.
 	CABundle string
-	// AuthorizationEndpoint, TokenEndpoint and RegistrationEndpoint override the addresses derived from BaseURL; WithMetadata sets them from
-	// what the server said about itself.
+	// AuthorizationEndpoint, TokenEndpoint, RegistrationEndpoint and RevocationEndpoint override the addresses derived from BaseURL;
+	// WithMetadata sets them from what the server said about itself.
 	AuthorizationEndpoint string
 	TokenEndpoint         string
 	RegistrationEndpoint  string
+	RevocationEndpoint    string
 }
 
 // String shows the app and where it signs in, never the secret: a configuration is easily printed or logged by accident.
@@ -161,11 +165,13 @@ func (c OAuthConfig) WithMetadata(m *OAuthMetadata) OAuthConfig {
 	c.AuthorizationEndpoint = firstNonEmpty(m.AuthorizationEndpoint, c.AuthorizationEndpoint)
 	c.TokenEndpoint = firstNonEmpty(m.TokenEndpoint, c.TokenEndpoint)
 	c.RegistrationEndpoint = firstNonEmpty(m.RegistrationEndpoint, c.RegistrationEndpoint)
+	c.RevocationEndpoint = firstNonEmpty(m.RevocationEndpoint, c.RevocationEndpoint)
 	return c
 }
 
 // OAuth is the sign-in of an app that acts for other people: it builds the authorization request, reads the redirect, trades the code for
-// tokens and renews them. It needs no token and no Client: pass the access token it returns to WithToken. It is safe for concurrent use.
+// tokens, renews them and revokes them. It needs no token and no Client: pass the access token it returns to WithToken. It is safe
+// for concurrent use.
 type OAuth struct {
 	config OAuthConfig
 	// client is made once, by NewOAuth: one transport, so the connections to the server are kept and reused between calls.
@@ -237,6 +243,7 @@ func NewOAuth(config OAuthConfig) (*OAuth, error) {
 		{"authorization endpoint", config.AuthorizationEndpoint},
 		{"token endpoint", config.TokenEndpoint},
 		{"registration endpoint", config.RegistrationEndpoint},
+		{"revocation endpoint", config.RevocationEndpoint},
 	} {
 		if address.value == "" && address.name != "base URL" {
 			continue
@@ -296,6 +303,7 @@ type OAuthMetadata struct {
 	AuthorizationEndpoint                      string   `json:"authorization_endpoint"`
 	TokenEndpoint                              string   `json:"token_endpoint"`
 	RegistrationEndpoint                       string   `json:"registration_endpoint"`
+	RevocationEndpoint                         string   `json:"revocation_endpoint"`
 	ScopesSupported                            []Scope  `json:"scopes_supported"`
 	ResponseTypesSupported                     []string `json:"response_types_supported"`
 	GrantTypesSupported                        []string `json:"grant_types_supported"`
@@ -317,6 +325,7 @@ func (m *OAuthMetadata) UnmarshalJSON(data []byte) error {
 		AuthorizationEndpoint:                      rawStringOf(fields["authorization_endpoint"]),
 		TokenEndpoint:                              rawStringOf(fields["token_endpoint"]),
 		RegistrationEndpoint:                       rawStringOf(fields["registration_endpoint"]),
+		RevocationEndpoint:                         rawStringOf(fields["revocation_endpoint"]),
 		ScopesSupported:                            scopesOf(rawStringsOf(fields["scopes_supported"])),
 		ResponseTypesSupported:                     rawStringsOf(fields["response_types_supported"]),
 		GrantTypesSupported:                        rawStringsOf(fields["grant_types_supported"]),
@@ -865,8 +874,24 @@ func (o *OAuth) Refresh(ctx context.Context, params RefreshParams) (*TokenSet, e
 	return o.token(ctx, form, params.RefreshToken)
 }
 
-func (o *OAuth) token(ctx context.Context, form url.Values, previousRefresh string) (*TokenSet, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, firstNonEmpty(o.config.TokenEndpoint, o.config.BaseURL+"/oauth/token"), nil)
+// Revoke ends a token, as an app does when the person signs out. Give it the refresh token: that ends the whole grant, its access tokens and
+// open streams too. An access token ends alone, and the refresh token keeps working.
+//
+// A token that has expired, was already revoked or is not known is no error, so after an error that leaves no answer it is safe to call again.
+func (o *OAuth) Revoke(ctx context.Context, token string) error {
+	if token == "" {
+		return &Error{kind: ErrInvalidArgument, Message: "a revoke needs the token"}
+	}
+	request, err := o.clientRequest(ctx, firstNonEmpty(o.config.RevocationEndpoint, o.config.BaseURL+"/oauth/revoke"), url.Values{"token": {token}})
+	if err != nil {
+		return err
+	}
+	return o.send(request, nil)
+}
+
+// clientRequest is a form request that proves the client: to the token and to the revocation endpoint.
+func (o *OAuth) clientRequest(ctx context.Context, endpoint string, form url.Values) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -889,6 +914,14 @@ func (o *OAuth) token(ctx context.Context, form url.Values, previousRefresh stri
 	request.ContentLength = int64(len(encoded))
 	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(encoded)), nil }
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return request, nil
+}
+
+func (o *OAuth) token(ctx context.Context, form url.Values, previousRefresh string) (*TokenSet, error) {
+	request, err := o.clientRequest(ctx, firstNonEmpty(o.config.TokenEndpoint, o.config.BaseURL+"/oauth/token"), form)
+	if err != nil {
+		return nil, err
+	}
 
 	var answer struct {
 		AccessToken  json.RawMessage `json:"access_token"`
@@ -1061,7 +1094,8 @@ func kindOfTransportError(err error) Kind {
 	return ErrConnection
 }
 
-// send sends the request without a bearer token, follows no redirect, and reads an answer of 2xx as JSON into out and any other as an OAuthError.
+// send sends the request without a bearer token, follows no redirect, and reads an answer of 2xx as JSON into out and any other as an
+// OAuthError. With a nil out the status is the whole answer: nothing of a 2xx body is read into anything or refused.
 func (o *OAuth) send(request *http.Request, out any) error {
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "traderspost-go/"+Version)
@@ -1072,6 +1106,9 @@ func (o *OAuth) send(request *http.Request, out any) error {
 	}
 	decodeGzip(response)
 	defer response.Body.Close()
+	if out == nil && response.StatusCode < 300 {
+		return nil
+	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, oauthBodyLimit+1))
 	// A whole success answer is kept when the connection breaks after it: it may hold the only copy of the new refresh token.
 	if err != nil && (response.StatusCode >= 300 || !json.Valid(body)) {
