@@ -44,6 +44,8 @@ type ConnectionAccount struct {
 	BrokerSlug string `json:"broker_slug"`
 	// The slug of the platform that powers the broker, such as projectx for the prop firm topstep. The same as `broker_slug` when no platform powers it.
 	PlatformBrokerSlug string `json:"platform_broker_slug"`
+	// The address of the broker's logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.
+	LogoUrl *string `json:"logo_url"`
 }
 
 // MarshalJSON writes the model: a field that is nil and optional is left out, a nullable one told so with its Set...Null method is a null.

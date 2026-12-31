@@ -55,14 +55,14 @@ func (a *streamAccess) changed(message *AccessChangedMessage) func(StreamAccount
 		_ = json.Unmarshal(raw, &found)
 		return found
 	}
-	for _, raw := range message.Added {
+	for _, raw := range message.Data.Access.Added {
 		if added := read(raw); added.ID != "" {
 			record(&a.open, added.ID, added.Mode)
 			record(&a.listed, added.ID, added.Mode)
 		}
 	}
 	taken := map[string]bool{}
-	for _, raw := range message.Removed {
+	for _, raw := range message.Data.Access.Removed {
 		if removed := read(raw); removed.ID != "" {
 			record(&a.listed, removed.ID, removed.Mode)
 			delete(a.open[removed.ID], removed.Mode)

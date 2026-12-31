@@ -32,7 +32,8 @@ func accountRefs(ids ...string) []map[string]any {
 }
 
 func changed(removed, added []string) map[string]any {
-	return map[string]any{"type": "access.changed", "removed": accountRefs(removed...), "added": accountRefs(added...), "grant_version": 2, "ts": "2026-12-19T15:00:00Z"}
+	return map[string]any{"type": "access.changed", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{}, "context": nil, "channel": nil, "event": nil, "occurred_at": nil,
+		"data": map[string]any{"access": map[string]any{"removed": accountRefs(removed...), "added": accountRefs(added...), "grant_version": 2}}}
 }
 
 // sentOn runs a stream of the subscriptions over the connections and answers what each connection was sent, up to the "end" one.

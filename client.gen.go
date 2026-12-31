@@ -11,15 +11,18 @@ import (
 // Every field is an interface, so a test can assign its own implementation of the groups the code under test uses.
 type Client struct {
 	Account            AccountAPI
+	Analytics          AnalyticsAPI
 	Bars               BarsAPI
 	Brokers            BrokersAPI
 	ConnectionAccounts ConnectionAccountsAPI
 	Connections        ConnectionsAPI
+	Market             MarketAPI
 	Options            OptionsAPI
 	Orders             OrdersAPI
 	Positions          PositionsAPI
 	Quotes             QuotesAPI
 	Signals            SignalsAPI
+	Stocks             StocksAPI
 	Strategies         StrategiesAPI
 	Streaming          StreamingAPI
 	Subscriptions      SubscriptionsAPI
@@ -30,15 +33,18 @@ type Client struct {
 func newClient(client *genAPIClient, token string) *Client {
 	return &Client{
 		Account:            &accountResource{api: client.Account, token: token},
+		Analytics:          &analyticsResource{api: client.Analytics, token: token},
 		Bars:               &barsResource{api: client.Bars, token: token},
 		Brokers:            &brokersResource{api: client.Brokers, token: token},
 		ConnectionAccounts: &connectionAccountsResource{api: client.ConnectionAccounts, token: token},
 		Connections:        &connectionsResource{api: client.Connections, token: token},
+		Market:             &marketResource{api: client.Market, token: token},
 		Options:            &optionsResource{api: client.Options, token: token},
 		Orders:             &ordersResource{api: client.Orders, token: token},
 		Positions:          &positionsResource{api: client.Positions, token: token},
 		Quotes:             &quotesResource{api: client.Quotes, token: token},
 		Signals:            &signalsResource{api: client.Signals, token: token},
+		Stocks:             &stocksResource{api: client.Stocks, token: token},
 		Strategies:         &strategiesResource{api: client.Strategies, token: token},
 		Streaming:          &streamingResource{api: client.Streaming, token: token},
 		Subscriptions:      &subscriptionsResource{api: client.Subscriptions, token: token},
@@ -74,6 +80,580 @@ func (r *accountResource) Get(ctx context.Context, opts ...CallOption) (*Account
 		return nil, unexpectedAnswer(response, "the answer is empty")
 	}
 	return result, nil
+}
+
+// AnalyticsAPI is the operations of the "Analytics" group: what `Client.Analytics` holds.
+type AnalyticsAPI interface {
+	// GetBreakdown: Get the analytics breakdown.
+	//
+	// The totals of the summary by symbol, strategy, connection account or asset class: how many trades each has, and their net and gross P&L. Each trade is in one group, so the groups add up to the summary. By strategy, that is the strategy that opened the trade, and the trades no strategy opened are a group with a null `key`. `strategy_id` also finds the trades a strategy only closed, so a group can differ from the summary of that strategy. The filters are the ones of the Analytics page. `data_quality` says what the totals leave out. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	GetBreakdown(ctx context.Context, groupBy AnalyticsGroupBy, params *GetAnalyticsBreakdownParams, opts ...CallOption) (*AnalyticsBreakdown, error)
+
+	// GetCalendar: Get the analytics calendar.
+	//
+	// The calendar of the Analytics page: how many trades closed on each trading day, week or month of `interval`, with their net and gross P&L. A futures trade closed after the session opens in the evening is on the next day. The filters are the ones of the Analytics page. `data_quality` says what the totals leave out. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	GetCalendar(ctx context.Context, params *GetAnalyticsCalendarParams, opts ...CallOption) (*AnalyticsCalendar, error)
+
+	// GetCumulativePnl: Get the cumulative P&L.
+	//
+	// The cumulative P&L chart of the Analytics page: the closed trades of each trading day, or of each hour for a range of one day, and the running total of their net P&L. It is not an equity curve: open positions, deposits and withdrawals are not in it. The filters are the ones of the Analytics page. `data_quality` says what the totals leave out. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	GetCumulativePnl(ctx context.Context, params *GetAnalyticsCumulativePnlParams, opts ...CallOption) (*AnalyticsCumulativePnl, error)
+
+	// GetSummary: Get the analytics summary.
+	//
+	// Every metric of the Analytics page for the closed trades of a range (today when none is sent), and the net P&L by the hour the trades were entered. The trades are worked out from the fills at your brokers. The filters are the ones of the Analytics page. `data_quality` says what the totals leave out. Past results do not predict future results. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	GetSummary(ctx context.Context, params *GetAnalyticsSummaryParams, opts ...CallOption) (*AnalyticsSummary, error)
+
+	// GetTrade: Get an analytics trade.
+	//
+	// One trade of the Analytics page. A trade gets a new id when Analytics works it out again, so an id that was read before can be a 404 later: list the trades again. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	GetTrade(ctx context.Context, id string, opts ...CallOption) (*AnalyticsTrade, error)
+
+	// ListTrades: List analytics trades.
+	//
+	// The trades list of the Analytics page: round trips worked out from the fills at your brokers, with their P&L, fees, orders, strategies and fills. They are not the trades of `GET /v1/trades`, which are what a signal became. The filters are the ones of the Analytics page, and the range is today when none is sent. Read `data_quality` of `GET /v1/analytics/summary` with the same filters for what the list leaves out. Send `fields` to get only some of the members of each trade. An account without access to Analytics gets a 404.
+	//
+	// Needs the `read:analytics` scope.
+	ListTrades(ctx context.Context, params *ListAnalyticsTradesParams, opts ...CallOption) (*AnalyticsTradeList, error)
+
+	// ListTradesAll walks every page of ListTrades, from the cursor of params on, and yields the items one at a time (`for analyticsTrade, err := range ...ListTradesAll(...)`).
+	// The walk ends at the first error, which it yields.
+	ListTradesAll(ctx context.Context, params *ListAnalyticsTradesParams, opts ...CallOption) iter.Seq2[AnalyticsTrade, error]
+}
+
+type analyticsResource struct {
+	api   *genAnalyticsService
+	token string
+}
+
+// GetAnalyticsBreakdownParams are the optional parameters of GetBreakdown: a nil pointer leaves a parameter out.
+type GetAnalyticsBreakdownParams struct {
+	// DateRange: Only trades of this range of trading days, in the timezone of the person: today, yesterday, this_week, last_week, this_month, last_month, last_7_days, last_30_days, last_60_days, last_90_days, this_quarter, last_quarter, this_year, last_year, custom, all_time. Left out, `today`, or `custom` when dates are sent. `custom` needs `start_date` and `end_date`. A trade counts on the trading day it closed: a futures trade closed after the session opens in the evening counts on the next day.
+	DateRange *DateRange
+	// StartDate: The first day of a `custom` range, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: The last day of a `custom` range, as YYYY-MM-DD. It is part of the range.
+	EndDate *string
+	// ConnectionAccountId: Only trades of this connection account.
+	ConnectionAccountId *string
+	// Mode: The mode of `connection_account_id`: `paper` or `live`. Needed only for a connection account that holds both, and refused without `connection_account_id`.
+	Mode *TradingMode
+	// StrategyId: Only trades this strategy opened or closed.
+	StrategyId *string
+	// SubscriptionId: Only trades this subscription opened or closed.
+	SubscriptionId *string
+	// AssetClass: Only trades of this asset class: us_equity, option, index_options, futures, forex, crypto. `option` leaves out index options, which are `index_options`.
+	AssetClass *AnalyticsAssetClass
+	// Symbols: Only trades of these symbols: a comma separated list of at most 100, each exactly as the trades name it (`SPY,MNQZ2026`). A symbol with no trades matches none.
+	Symbols *string
+	// Side: `buy` for long trades, `sell` for short trades.
+	Side *OrderSide
+	// Sentiment: `bullish` for long stock and calls, `bearish` for short stock and puts.
+	Sentiment *AnalyticsSentiment
+	// Status: Only `open`, `closed` or `expired` trades. The range does not apply to `open` trades, which have no exit.
+	Status *AnalyticsTradeStatus
+	// PendingSettlement: True for only the expired options that wait for their settlement, on every date. It overrides `status`, and their P&L is not known.
+	PendingSettlement *bool
+}
+
+func (p *GetAnalyticsBreakdownParams) apply(request genApiGetAnalyticsBreakdownRequest) genApiGetAnalyticsBreakdownRequest {
+	if p == nil {
+		return request
+	}
+	if p.DateRange != nil {
+		request = request.DateRange(*p.DateRange)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.ConnectionAccountId != nil {
+		request = request.ConnectionAccountId(*p.ConnectionAccountId)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	if p.StrategyId != nil {
+		request = request.StrategyId(*p.StrategyId)
+	}
+	if p.SubscriptionId != nil {
+		request = request.SubscriptionId(*p.SubscriptionId)
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Symbols != nil {
+		request = request.Symbols(*p.Symbols)
+	}
+	if p.Side != nil {
+		request = request.Side(*p.Side)
+	}
+	if p.Sentiment != nil {
+		request = request.Sentiment(*p.Sentiment)
+	}
+	if p.Status != nil {
+		request = request.Status(*p.Status)
+	}
+	if p.PendingSettlement != nil {
+		request = request.PendingSettlement(*p.PendingSettlement)
+	}
+	return request
+}
+
+// GetAnalyticsCalendarParams are the optional parameters of GetCalendar: a nil pointer leaves a parameter out.
+type GetAnalyticsCalendarParams struct {
+	// Interval: How long each period is: a trading `day` (the default), a `week` from Sunday to Saturday, or a `month`.
+	Interval *AnalyticsCalendarInterval
+	// DateRange: Only trades of this range of trading days, in the timezone of the person: today, yesterday, this_week, last_week, this_month, last_month, last_7_days, last_30_days, last_60_days, last_90_days, this_quarter, last_quarter, this_year, last_year, custom, all_time. Left out, `today`, or `custom` when dates are sent. `custom` needs `start_date` and `end_date`. A trade counts on the trading day it closed: a futures trade closed after the session opens in the evening counts on the next day.
+	DateRange *DateRange
+	// StartDate: The first day of a `custom` range, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: The last day of a `custom` range, as YYYY-MM-DD. It is part of the range.
+	EndDate *string
+	// ConnectionAccountId: Only trades of this connection account.
+	ConnectionAccountId *string
+	// Mode: The mode of `connection_account_id`: `paper` or `live`. Needed only for a connection account that holds both, and refused without `connection_account_id`.
+	Mode *TradingMode
+	// StrategyId: Only trades this strategy opened or closed.
+	StrategyId *string
+	// SubscriptionId: Only trades this subscription opened or closed.
+	SubscriptionId *string
+	// AssetClass: Only trades of this asset class: us_equity, option, index_options, futures, forex, crypto. `option` leaves out index options, which are `index_options`.
+	AssetClass *AnalyticsAssetClass
+	// Symbols: Only trades of these symbols: a comma separated list of at most 100, each exactly as the trades name it (`SPY,MNQZ2026`). A symbol with no trades matches none.
+	Symbols *string
+	// Side: `buy` for long trades, `sell` for short trades.
+	Side *OrderSide
+	// Sentiment: `bullish` for long stock and calls, `bearish` for short stock and puts.
+	Sentiment *AnalyticsSentiment
+	// Status: Only `open`, `closed` or `expired` trades. The range does not apply to `open` trades, which have no exit.
+	Status *AnalyticsTradeStatus
+	// PendingSettlement: True for only the expired options that wait for their settlement, on every date. It overrides `status`, and their P&L is not known.
+	PendingSettlement *bool
+}
+
+func (p *GetAnalyticsCalendarParams) apply(request genApiGetAnalyticsCalendarRequest) genApiGetAnalyticsCalendarRequest {
+	if p == nil {
+		return request
+	}
+	if p.Interval != nil {
+		request = request.Interval(*p.Interval)
+	}
+	if p.DateRange != nil {
+		request = request.DateRange(*p.DateRange)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.ConnectionAccountId != nil {
+		request = request.ConnectionAccountId(*p.ConnectionAccountId)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	if p.StrategyId != nil {
+		request = request.StrategyId(*p.StrategyId)
+	}
+	if p.SubscriptionId != nil {
+		request = request.SubscriptionId(*p.SubscriptionId)
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Symbols != nil {
+		request = request.Symbols(*p.Symbols)
+	}
+	if p.Side != nil {
+		request = request.Side(*p.Side)
+	}
+	if p.Sentiment != nil {
+		request = request.Sentiment(*p.Sentiment)
+	}
+	if p.Status != nil {
+		request = request.Status(*p.Status)
+	}
+	if p.PendingSettlement != nil {
+		request = request.PendingSettlement(*p.PendingSettlement)
+	}
+	return request
+}
+
+// GetAnalyticsCumulativePnlParams are the optional parameters of GetCumulativePnl: a nil pointer leaves a parameter out.
+type GetAnalyticsCumulativePnlParams struct {
+	// DateRange: Only trades of this range of trading days, in the timezone of the person: today, yesterday, this_week, last_week, this_month, last_month, last_7_days, last_30_days, last_60_days, last_90_days, this_quarter, last_quarter, this_year, last_year, custom, all_time. Left out, `today`, or `custom` when dates are sent. `custom` needs `start_date` and `end_date`. A trade counts on the trading day it closed: a futures trade closed after the session opens in the evening counts on the next day.
+	DateRange *DateRange
+	// StartDate: The first day of a `custom` range, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: The last day of a `custom` range, as YYYY-MM-DD. It is part of the range.
+	EndDate *string
+	// ConnectionAccountId: Only trades of this connection account.
+	ConnectionAccountId *string
+	// Mode: The mode of `connection_account_id`: `paper` or `live`. Needed only for a connection account that holds both, and refused without `connection_account_id`.
+	Mode *TradingMode
+	// StrategyId: Only trades this strategy opened or closed.
+	StrategyId *string
+	// SubscriptionId: Only trades this subscription opened or closed.
+	SubscriptionId *string
+	// AssetClass: Only trades of this asset class: us_equity, option, index_options, futures, forex, crypto. `option` leaves out index options, which are `index_options`.
+	AssetClass *AnalyticsAssetClass
+	// Symbols: Only trades of these symbols: a comma separated list of at most 100, each exactly as the trades name it (`SPY,MNQZ2026`). A symbol with no trades matches none.
+	Symbols *string
+	// Side: `buy` for long trades, `sell` for short trades.
+	Side *OrderSide
+	// Sentiment: `bullish` for long stock and calls, `bearish` for short stock and puts.
+	Sentiment *AnalyticsSentiment
+	// Status: Only `open`, `closed` or `expired` trades. The range does not apply to `open` trades, which have no exit.
+	Status *AnalyticsTradeStatus
+	// PendingSettlement: True for only the expired options that wait for their settlement, on every date. It overrides `status`, and their P&L is not known.
+	PendingSettlement *bool
+}
+
+func (p *GetAnalyticsCumulativePnlParams) apply(request genApiGetAnalyticsCumulativePnlRequest) genApiGetAnalyticsCumulativePnlRequest {
+	if p == nil {
+		return request
+	}
+	if p.DateRange != nil {
+		request = request.DateRange(*p.DateRange)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.ConnectionAccountId != nil {
+		request = request.ConnectionAccountId(*p.ConnectionAccountId)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	if p.StrategyId != nil {
+		request = request.StrategyId(*p.StrategyId)
+	}
+	if p.SubscriptionId != nil {
+		request = request.SubscriptionId(*p.SubscriptionId)
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Symbols != nil {
+		request = request.Symbols(*p.Symbols)
+	}
+	if p.Side != nil {
+		request = request.Side(*p.Side)
+	}
+	if p.Sentiment != nil {
+		request = request.Sentiment(*p.Sentiment)
+	}
+	if p.Status != nil {
+		request = request.Status(*p.Status)
+	}
+	if p.PendingSettlement != nil {
+		request = request.PendingSettlement(*p.PendingSettlement)
+	}
+	return request
+}
+
+// GetAnalyticsSummaryParams are the optional parameters of GetSummary: a nil pointer leaves a parameter out.
+type GetAnalyticsSummaryParams struct {
+	// DateRange: Only trades of this range of trading days, in the timezone of the person: today, yesterday, this_week, last_week, this_month, last_month, last_7_days, last_30_days, last_60_days, last_90_days, this_quarter, last_quarter, this_year, last_year, custom, all_time. Left out, `today`, or `custom` when dates are sent. `custom` needs `start_date` and `end_date`. A trade counts on the trading day it closed: a futures trade closed after the session opens in the evening counts on the next day.
+	DateRange *DateRange
+	// StartDate: The first day of a `custom` range, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: The last day of a `custom` range, as YYYY-MM-DD. It is part of the range.
+	EndDate *string
+	// ConnectionAccountId: Only trades of this connection account.
+	ConnectionAccountId *string
+	// Mode: The mode of `connection_account_id`: `paper` or `live`. Needed only for a connection account that holds both, and refused without `connection_account_id`.
+	Mode *TradingMode
+	// StrategyId: Only trades this strategy opened or closed.
+	StrategyId *string
+	// SubscriptionId: Only trades this subscription opened or closed.
+	SubscriptionId *string
+	// AssetClass: Only trades of this asset class: us_equity, option, index_options, futures, forex, crypto. `option` leaves out index options, which are `index_options`.
+	AssetClass *AnalyticsAssetClass
+	// Symbols: Only trades of these symbols: a comma separated list of at most 100, each exactly as the trades name it (`SPY,MNQZ2026`). A symbol with no trades matches none.
+	Symbols *string
+	// Side: `buy` for long trades, `sell` for short trades.
+	Side *OrderSide
+	// Sentiment: `bullish` for long stock and calls, `bearish` for short stock and puts.
+	Sentiment *AnalyticsSentiment
+	// Status: Only `open`, `closed` or `expired` trades. The range does not apply to `open` trades, which have no exit.
+	Status *AnalyticsTradeStatus
+	// PendingSettlement: True for only the expired options that wait for their settlement, on every date. It overrides `status`, and their P&L is not known.
+	PendingSettlement *bool
+}
+
+func (p *GetAnalyticsSummaryParams) apply(request genApiGetAnalyticsSummaryRequest) genApiGetAnalyticsSummaryRequest {
+	if p == nil {
+		return request
+	}
+	if p.DateRange != nil {
+		request = request.DateRange(*p.DateRange)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.ConnectionAccountId != nil {
+		request = request.ConnectionAccountId(*p.ConnectionAccountId)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	if p.StrategyId != nil {
+		request = request.StrategyId(*p.StrategyId)
+	}
+	if p.SubscriptionId != nil {
+		request = request.SubscriptionId(*p.SubscriptionId)
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Symbols != nil {
+		request = request.Symbols(*p.Symbols)
+	}
+	if p.Side != nil {
+		request = request.Side(*p.Side)
+	}
+	if p.Sentiment != nil {
+		request = request.Sentiment(*p.Sentiment)
+	}
+	if p.Status != nil {
+		request = request.Status(*p.Status)
+	}
+	if p.PendingSettlement != nil {
+		request = request.PendingSettlement(*p.PendingSettlement)
+	}
+	return request
+}
+
+// ListAnalyticsTradesParams are the optional parameters of ListTrades: a nil pointer leaves a parameter out.
+type ListAnalyticsTradesParams struct {
+	// OrderBy: How to order the trades: `newest` (the default) or `oldest` by exit, else entry; `highest_pnl` or `lowest_pnl` by net P&L, with open trades last; or `symbol`.
+	OrderBy *string
+	// DateRange: Only trades of this range of trading days, in the timezone of the person: today, yesterday, this_week, last_week, this_month, last_month, last_7_days, last_30_days, last_60_days, last_90_days, this_quarter, last_quarter, this_year, last_year, custom, all_time. Left out, `today`, or `custom` when dates are sent. `custom` needs `start_date` and `end_date`. A trade counts on the trading day it closed: a futures trade closed after the session opens in the evening counts on the next day.
+	DateRange *DateRange
+	// StartDate: The first day of a `custom` range, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: The last day of a `custom` range, as YYYY-MM-DD. It is part of the range.
+	EndDate *string
+	// ConnectionAccountId: Only trades of this connection account.
+	ConnectionAccountId *string
+	// Mode: The mode of `connection_account_id`: `paper` or `live`. Needed only for a connection account that holds both, and refused without `connection_account_id`.
+	Mode *TradingMode
+	// StrategyId: Only trades this strategy opened or closed.
+	StrategyId *string
+	// SubscriptionId: Only trades this subscription opened or closed.
+	SubscriptionId *string
+	// AssetClass: Only trades of this asset class: us_equity, option, index_options, futures, forex, crypto. `option` leaves out index options, which are `index_options`.
+	AssetClass *AnalyticsAssetClass
+	// Symbols: Only trades of these symbols: a comma separated list of at most 100, each exactly as the trades name it (`SPY,MNQZ2026`). A symbol with no trades matches none.
+	Symbols *string
+	// Side: `buy` for long trades, `sell` for short trades.
+	Side *OrderSide
+	// Sentiment: `bullish` for long stock and calls, `bearish` for short stock and puts.
+	Sentiment *AnalyticsSentiment
+	// Status: Only `open`, `closed` or `expired` trades. The range does not apply to `open` trades, which have no exit.
+	Status *AnalyticsTradeStatus
+	// PendingSettlement: True for only the expired options that wait for their settlement, on every date. It overrides `status`, and their P&L is not known.
+	PendingSettlement *bool
+	// Fields: Only these members of each of the trades: a comma separated list of top-level member names (id, connection_account_id, mode, symbol, asset_class, side, sentiment, status, settlement_pending, exit_not_found, quantity, entry_at, exit_at, entry_price, exit_price, gross_pnl, net_pnl, roi_percent, duration_seconds, commissions, fees, financing, quote_currency, quote_gross_pnl, entry_order_id, exit_order_id, entry_strategy_id, exit_strategy_id, entry_subscription_id, exit_subscription_id, entry_leg, exit_leg, entry_delivery, exit_delivery, settlement, app_url). `id` is always included. A name that is not a member is a 422 that lists them. Left out, every member. Send it with every page: the cursor does not carry it. A member left out is not worked out, so a list of `id` and `name` is lighter than the full one.
+	Fields *string
+	// Limit: How many items one page holds.
+	Limit *int32
+	// Cursor: The cursor a previous page returned as `next_cursor`.
+	Cursor *string
+}
+
+func (p *ListAnalyticsTradesParams) apply(request genApiListAnalyticsTradesRequest) genApiListAnalyticsTradesRequest {
+	if p == nil {
+		return request
+	}
+	if p.OrderBy != nil {
+		request = request.OrderBy(*p.OrderBy)
+	}
+	if p.DateRange != nil {
+		request = request.DateRange(*p.DateRange)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.ConnectionAccountId != nil {
+		request = request.ConnectionAccountId(*p.ConnectionAccountId)
+	}
+	if p.Mode != nil {
+		request = request.Mode(*p.Mode)
+	}
+	if p.StrategyId != nil {
+		request = request.StrategyId(*p.StrategyId)
+	}
+	if p.SubscriptionId != nil {
+		request = request.SubscriptionId(*p.SubscriptionId)
+	}
+	if p.AssetClass != nil {
+		request = request.AssetClass(*p.AssetClass)
+	}
+	if p.Symbols != nil {
+		request = request.Symbols(*p.Symbols)
+	}
+	if p.Side != nil {
+		request = request.Side(*p.Side)
+	}
+	if p.Sentiment != nil {
+		request = request.Sentiment(*p.Sentiment)
+	}
+	if p.Status != nil {
+		request = request.Status(*p.Status)
+	}
+	if p.PendingSettlement != nil {
+		request = request.PendingSettlement(*p.PendingSettlement)
+	}
+	if p.Fields != nil {
+		request = request.Fields(*p.Fields)
+	}
+	if p.Limit != nil {
+		request = request.Limit(*p.Limit)
+	}
+	if p.Cursor != nil {
+		request = request.Cursor(*p.Cursor)
+	}
+	return request
+}
+
+func (r *analyticsResource) GetBreakdown(ctx context.Context, groupBy AnalyticsGroupBy, params *GetAnalyticsBreakdownParams, opts ...CallOption) (*AnalyticsBreakdown, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.GetAnalyticsBreakdown(withToken(ctx, r.token)).GroupBy(groupBy))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) GetCalendar(ctx context.Context, params *GetAnalyticsCalendarParams, opts ...CallOption) (*AnalyticsCalendar, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.GetAnalyticsCalendar(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) GetCumulativePnl(ctx context.Context, params *GetAnalyticsCumulativePnlParams, opts ...CallOption) (*AnalyticsCumulativePnl, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.GetAnalyticsCumulativePnl(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) GetSummary(ctx context.Context, params *GetAnalyticsSummaryParams, opts ...CallOption) (*AnalyticsSummary, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.GetAnalyticsSummary(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) GetTrade(ctx context.Context, id string, opts ...CallOption) (*AnalyticsTrade, error) {
+	if err := checkIDs(id); err != nil {
+		return nil, err
+	}
+	ctx = withCall(ctx, opts)
+	request := r.api.GetAnalyticsTrade(withToken(ctx, r.token), id)
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) ListTrades(ctx context.Context, params *ListAnalyticsTradesParams, opts ...CallOption) (*AnalyticsTradeList, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.ListAnalyticsTrades(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *analyticsResource) ListTradesAll(ctx context.Context, params *ListAnalyticsTradesParams, opts ...CallOption) iter.Seq2[AnalyticsTrade, error] {
+	return func(yield func(AnalyticsTrade, error) bool) {
+		var next ListAnalyticsTradesParams
+		if params != nil {
+			next = *params
+		}
+		for {
+			page, err := r.ListTrades(ctx, &next, opts...)
+			if err != nil {
+				var none AnalyticsTrade
+				yield(none, err)
+				return
+			}
+			for _, item := range page.Data {
+				if !yield(item, nil) {
+					return
+				}
+			}
+			cursor := page.Pagination.NextCursor
+			// A page that answers the cursor it was asked with would be asked again for ever: the walk ends instead.
+			if !page.Pagination.HasMore || cursor == nil || (next.Cursor != nil && *next.Cursor == *cursor) {
+				return
+			}
+			next.Cursor = cursor
+		}
+	}
 }
 
 // BarsAPI is the operations of the "Bars" group: what `Client.Bars` holds.
@@ -474,7 +1054,7 @@ type ConnectionAccountsAPI interface {
 
 	// GetBrokerAccount: Get the broker account.
 	//
-	// The broker's own live view of the account of a connection account: its type, cash, equity, buying power and the balance per currency, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Every amount is a decimal string in US dollars. A figure the broker does not report is null, never a zero that reads as an empty account: `cash` for a broker that does not report cash, `previous_equity` for one that does not report the day's P&L of the account, `unrealized_pl` for one that does not send the open P&L with the account (add up the `unrealized_pl` of its positions instead), `opened_at` for one that does not send the date, `buying_power` for one that does not report buying power. A broker that reports neither cash nor buying power is a 422.
+	// The broker's own live view of the account of a connection account: its type, cash, equity, buying power and the balance per currency, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Every amount is a decimal string in US dollars. A figure the broker does not report is null, never a zero that reads as an empty account: `cash` for a broker that does not report cash, `previous_equity` for one that does not report the day's P&L of the account, `unrealized_pl` for one that does not send the open P&L with the account (add up the `unrealized_pl` of its positions instead), `opened_at` for one that does not send the date, `buying_power` for one that does not report buying power. ProjectX and the prop firms on it report the balance alone, as `equity`. An account the broker does not list is a 422.
 	//
 	// Needs the `read:trading` scope.
 	GetBrokerAccount(ctx context.Context, id string, params *GetConnectionAccountBrokerAccountParams, opts ...CallOption) (*BrokerAccount, error)
@@ -1890,6 +2470,77 @@ func (r *connectionsResource) PreviewLockMany(ctx context.Context, body LockConn
 	return &answer.Preview, nil
 }
 
+// MarketAPI is the operations of the "Market" group: what `Client.Market` holds.
+type MarketAPI interface {
+	// GetCalendar: Get the market calendar.
+	//
+	// The trading days of a market in a range of dates, oldest first, each with its pre-market, regular (`core`) and after-hours (`post`) times. A day the market does not trade on is not listed, so a weekday that is missing is a holiday. A day that closes early has `early_close: true` and its real times. Stocks and options follow the holidays and early closes of the US exchanges, updated once a day. The holidays are known for past days too. Early closes are not known for days before TradersPost began to keep them, nor further ahead than they are announced (about a year): `early_close` is `null` there and the times are those of a full day. Futures, forex and crypto follow their regular weekly hours: Sunday to Friday, 17:00 to 16:00 in Chicago, for futures (CME Globex; some products trade shorter hours); Sunday 17:00 to Friday 17:00 in New York for forex; and around the clock, in UTC days, for crypto. Holidays of futures and forex are not covered, which `holidays_covered` says.
+	//
+	// Needs the `read:trading` scope.
+	GetCalendar(ctx context.Context, assetClass MarketAssetClass, params *GetMarketCalendarParams, opts ...CallOption) (*MarketCalendar, error)
+
+	// GetClock: Get the market clock.
+	//
+	// Whether a market is open now: `phase` is `core` in the regular session, `pre` and `post` in the pre-market and after-hours of stocks, and `closed` otherwise. It also says when the phase ends, whether today is a trading day, and when the regular session next opens and closes. Holidays and early closes of stocks and options are taken into account. Futures and forex follow their regular weekly hours, so on a holiday the clock can say they are open when they are not: `holidays_covered` is false for them. Crypto never closes.
+	//
+	// Needs the `read:trading` scope.
+	GetClock(ctx context.Context, assetClass MarketAssetClass, opts ...CallOption) (*MarketClock, error)
+}
+
+type marketResource struct {
+	api   *genMarketService
+	token string
+}
+
+// GetMarketCalendarParams are the optional parameters of GetCalendar: a nil pointer leaves a parameter out.
+type GetMarketCalendarParams struct {
+	// StartDate: The first date, as YYYY-MM-DD, from 2001-01-01 on. Left out, today in the `timezone` of the market.
+	StartDate *string
+	// EndDate: The last date, as YYYY-MM-DD. The range holds at most 366 days, both dates included. Left out, a week after `start_date`.
+	EndDate *string
+}
+
+func (p *GetMarketCalendarParams) apply(request genApiGetMarketCalendarRequest) genApiGetMarketCalendarRequest {
+	if p == nil {
+		return request
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	return request
+}
+
+func (r *marketResource) GetCalendar(ctx context.Context, assetClass MarketAssetClass, params *GetMarketCalendarParams, opts ...CallOption) (*MarketCalendar, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.GetMarketCalendar(withToken(ctx, r.token)).AssetClass(assetClass))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *marketResource) GetClock(ctx context.Context, assetClass MarketAssetClass, opts ...CallOption) (*MarketClock, error) {
+	ctx = withCall(ctx, opts)
+	request := r.api.GetMarketClock(withToken(ctx, r.token)).AssetClass(assetClass)
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
 // OptionsAPI is the operations of the "Options" group: what `Client.Options` holds.
 type OptionsAPI interface {
 	// ListExpirations: List the option expirations of an underlying.
@@ -2016,14 +2667,14 @@ type OrdersAPI interface {
 
 	// CancelAll: Cancel the open orders of a connection account.
 	//
-	// Asks the broker to cancel every open order of the account (a broker with one cancel-everything call gets that one call when no filter is sent, whatever the number of orders; any other broker is sent one request per order, all started together before any answer is read, and more than 5 matching orders is a 422 `too_many_orders` with nothing sent: send `symbols` to cancel fewer at a time, and a dry run is refused the same way), or only the open orders in the `symbols` and `asset_classes` you name (both given: an order must match both, so `symbols=AAPL&asset_classes=crypto` matches nothing, as AAPL is a stock). A list that is sent but empty (`symbols=`) is a 422, never read as every order. A filter that matches no open order cancels nothing and answers `applied`. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. A cancel the broker accepted is not the same as an order that is gone: read the open orders to confirm, and an order in `failed` may still be working at the broker. A cancel is harmless to repeat, so a call that fails does not use its key up (the same key runs again, and cancels only what is still open) except after a lost connection to our database, whose answer says the key is kept. If an error stops the cancel half way the answer is still 200 with `stopped` true: the orders in `canceled_order_ids` were accepted, those in `unknown_order_ids` may have been canceled, those in `not_attempted_order_ids` were not sent, and, as for any 200, the same key replays that answer. Read the open orders, then cancel what remains with a new key. With `dry_run=true` it lists the open orders a cancel would act on and cancels nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit.
+	// Asks the broker to cancel every open order of the account (a broker with one cancel-everything call gets that one call when no filter is sent, whatever the number of orders; any other broker is sent one request per order, all started together before any answer is read, and more than 5 matching orders is a 422 `too_many_orders` with nothing sent: send `symbols` to cancel fewer at a time, and a dry run is refused the same way), or only the open orders in the `symbols` and `asset_classes` you name (both given: an order must match both, so `symbols=AAPL&asset_classes=crypto` matches nothing, as AAPL is a stock). A list that is sent but empty (`symbols=`) is a 422, never read as every order. A filter that matches no open order cancels nothing and answers `applied`. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. A cancel the broker accepted is not the same as an order that is gone: read the open orders to confirm, and an order in `failed` may still be working at the broker. When the broker refuses the cancel of one order, the order is read once, and one it has canceled itself (the stop loss that goes with a canceled take profit) counts as canceled. A cancel is harmless to repeat, so a call that fails does not use its key up (the same key runs again, and cancels only what is still open) except after a lost connection to our database, whose answer says the key is kept. If an error stops the cancel half way the answer is still 200 with `stopped` true: the orders in `canceled_order_ids` were accepted, those in `unknown_order_ids` may have been canceled, those in `not_attempted_order_ids` were not sent, and, as for any 200, the same key replays that answer. Read the open orders, then cancel what remains with a new key. With `dry_run=true` it lists the open orders a cancel would act on and cancels nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit.
 	//
 	// Needs, by what the call acts on, one of: `write:trading:paper`; `write:trading:live`.
 	CancelAll(ctx context.Context, id string, params *CancelAllConnectionAccountOrdersParams, opts ...CallOption) (*OrdersCancel, error)
 
 	// PreviewCancelAll: Cancel the open orders of a connection account, as a dry run: it answers what CancelAll would do and changes nothing.
 	//
-	// Asks the broker to cancel every open order of the account (a broker with one cancel-everything call gets that one call when no filter is sent, whatever the number of orders; any other broker is sent one request per order, all started together before any answer is read, and more than 5 matching orders is a 422 `too_many_orders` with nothing sent: send `symbols` to cancel fewer at a time, and a dry run is refused the same way), or only the open orders in the `symbols` and `asset_classes` you name (both given: an order must match both, so `symbols=AAPL&asset_classes=crypto` matches nothing, as AAPL is a stock). A list that is sent but empty (`symbols=`) is a 422, never read as every order. A filter that matches no open order cancels nothing and answers `applied`. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. A cancel the broker accepted is not the same as an order that is gone: read the open orders to confirm, and an order in `failed` may still be working at the broker. A cancel is harmless to repeat, so a call that fails does not use its key up (the same key runs again, and cancels only what is still open) except after a lost connection to our database, whose answer says the key is kept. If an error stops the cancel half way the answer is still 200 with `stopped` true: the orders in `canceled_order_ids` were accepted, those in `unknown_order_ids` may have been canceled, those in `not_attempted_order_ids` were not sent, and, as for any 200, the same key replays that answer. Read the open orders, then cancel what remains with a new key. With `dry_run=true` it lists the open orders a cancel would act on and cancels nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit.
+	// Asks the broker to cancel every open order of the account (a broker with one cancel-everything call gets that one call when no filter is sent, whatever the number of orders; any other broker is sent one request per order, all started together before any answer is read, and more than 5 matching orders is a 422 `too_many_orders` with nothing sent: send `symbols` to cancel fewer at a time, and a dry run is refused the same way), or only the open orders in the `symbols` and `asset_classes` you name (both given: an order must match both, so `symbols=AAPL&asset_classes=crypto` matches nothing, as AAPL is a stock). A list that is sent but empty (`symbols=`) is a 422, never read as every order. A filter that matches no open order cancels nothing and answers `applied`. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. A cancel the broker accepted is not the same as an order that is gone: read the open orders to confirm, and an order in `failed` may still be working at the broker. When the broker refuses the cancel of one order, the order is read once, and one it has canceled itself (the stop loss that goes with a canceled take profit) counts as canceled. A cancel is harmless to repeat, so a call that fails does not use its key up (the same key runs again, and cancels only what is still open) except after a lost connection to our database, whose answer says the key is kept. If an error stops the cancel half way the answer is still 200 with `stopped` true: the orders in `canceled_order_ids` were accepted, those in `unknown_order_ids` may have been canceled, those in `not_attempted_order_ids` were not sent, and, as for any 200, the same key replays that answer. Read the open orders, then cancel what remains with a new key. With `dry_run=true` it lists the open orders a cancel would act on and cancels nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit.
 	//
 	// Needs, by what the call acts on, one of: `write:trading:paper`; `write:trading:live`.
 	PreviewCancelAll(ctx context.Context, id string, params *CancelAllConnectionAccountOrdersParams, opts ...CallOption) (*OrdersCancelPreview, error)
@@ -2431,14 +3082,14 @@ func (r *ordersResource) PreviewModify(ctx context.Context, id string, orderId s
 type PositionsAPI interface {
 	// Close: Close a position of a connection account.
 	//
-	// Closes the open position of the account in one symbol by sending the exit order to the broker, and answers with the position and the order as the `result`. An exit order the broker accepted is always a 200, never an error. The exit order is not read back, so its `status` is `submitted` and its fills are empty until you read the order: do not close again. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. **It is never retried.** Whatever the failure was after the request started, the key stays used, and the same key is then refused with 409: read the orders and positions first, and only if the position is still open send it again with a new key. A refusal before anything was sent (an account, mode or position that is not there, a broker that could not be read) says so and still keeps the key. A close of a position that another request is closing at the same moment (with another key or none) sends nothing and answers 409 `position_close_in_progress`; the other close may still place its exit order, so read the orders and positions first. A close that already finished does not stop a second one: a position whose exit order is still open (sent outside the market hours) is still open, and closing it again sends another exit order. With `dry_run=true` it finds the position a close would act on and sends nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit. The symbol is written in any form a signal ticker takes (`BTCUSD`, `BTC-USD` and `BTC%2FUSD` are the same crypto pair); a path that is no symbol is a 422 `invalid_symbol`. Send `asset_class` when the symbol alone is ambiguous (ES is a stock and a futures root): the position is then read in that class only.
+	// Closes the open position of the account in one symbol by sending the exit order to the broker, and answers with the position and the order as the `result`. An exit order the broker accepted is always a 200, never an error. The exit order is not read back, so its `status` is `submitted` and its fills are empty until you read the order: do not close again. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. **It is never retried.** When it fails after the request started, the key stays used, and the same key is then refused with 409: read the orders and positions first, and only if the position is still open send it again with a new key. A refusal before anything was sent (an account, mode or position that is not there, a broker that could not be read) and a close the broker refused for certain (`position_close_failed` without `outcome_unknown`) free the key. A broker such as Alpaca holds the shares for the open take profit and stop loss and refuses the close: cancel those orders, wait until the trading stream says they are canceled, then close. A close of a position that another request is closing at the same moment (with another key or none) sends nothing and answers 409 `position_close_in_progress`; the other close may still place its exit order, so read the orders and positions first. A close that already finished does not stop a second one: a position whose exit order is still open (sent outside the market hours) is still open, and closing it again sends another exit order. With `dry_run=true` it finds the position a close would act on and sends nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit. The symbol is written in any form a signal ticker takes (`BTCUSD`, `BTC-USD` and `BTC%2FUSD` are the same crypto pair); a path that is no symbol is a 422 `invalid_symbol`. Send `asset_class` when the symbol alone is ambiguous (ES is a stock and a futures root): the position is then read in that class only.
 	//
 	// Needs, by what the call acts on, one of: `write:trading:paper`; `write:trading:live`.
 	Close(ctx context.Context, id string, symbol string, params *CloseConnectionAccountPositionParams, opts ...CallOption) (*PositionClose, error)
 
 	// PreviewClose: Close a position of a connection account, as a dry run: it answers what Close would do and changes nothing.
 	//
-	// Closes the open position of the account in one symbol by sending the exit order to the broker, and answers with the position and the order as the `result`. An exit order the broker accepted is always a 200, never an error. The exit order is not read back, so its `status` is `submitted` and its fills are empty until you read the order: do not close again. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. **It is never retried.** Whatever the failure was after the request started, the key stays used, and the same key is then refused with 409: read the orders and positions first, and only if the position is still open send it again with a new key. A refusal before anything was sent (an account, mode or position that is not there, a broker that could not be read) says so and still keeps the key. A close of a position that another request is closing at the same moment (with another key or none) sends nothing and answers 409 `position_close_in_progress`; the other close may still place its exit order, so read the orders and positions first. A close that already finished does not stop a second one: a position whose exit order is still open (sent outside the market hours) is still open, and closing it again sends another exit order. With `dry_run=true` it finds the position a close would act on and sends nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit. The symbol is written in any form a signal ticker takes (`BTCUSD`, `BTC-USD` and `BTC%2FUSD` are the same crypto pair); a path that is no symbol is a 422 `invalid_symbol`. Send `asset_class` when the symbol alone is ambiguous (ES is a stock and a futures root): the position is then read in that class only.
+	// Closes the open position of the account in one symbol by sending the exit order to the broker, and answers with the position and the order as the `result`. An exit order the broker accepted is always a 200, never an error. The exit order is not read back, so its `status` is `submitted` and its fills are empty until you read the order: do not close again. It needs the write scope of the side the account trades in (`write:trading:paper` or `write:trading:live`). The Idempotency-Key is optional: send one when you may retry. **It is never retried.** When it fails after the request started, the key stays used, and the same key is then refused with 409: read the orders and positions first, and only if the position is still open send it again with a new key. A refusal before anything was sent (an account, mode or position that is not there, a broker that could not be read) and a close the broker refused for certain (`position_close_failed` without `outcome_unknown`) free the key. A broker such as Alpaca holds the shares for the open take profit and stop loss and refuses the close: cancel those orders, wait until the trading stream says they are canceled, then close. A close of a position that another request is closing at the same moment (with another key or none) sends nothing and answers 409 `position_close_in_progress`; the other close may still place its exit order, so read the orders and positions first. A close that already finished does not stop a second one: a position whose exit order is still open (sent outside the market hours) is still open, and closing it again sends another exit order. With `dry_run=true` it finds the position a close would act on and sends nothing; a dry run needs no key and, as it reads the broker, counts against the broker read rate limit. The symbol is written in any form a signal ticker takes (`BTCUSD`, `BTC-USD` and `BTC%2FUSD` are the same crypto pair); a path that is no symbol is a 422 `invalid_symbol`. Send `asset_class` when the symbol alone is ambiguous (ES is a stock and a futures root): the position is then read in that class only.
 	//
 	// Needs, by what the call acts on, one of: `write:trading:paper`; `write:trading:live`.
 	PreviewClose(ctx context.Context, id string, symbol string, params *CloseConnectionAccountPositionParams, opts ...CallOption) (*PositionClosePreview, error)
@@ -3057,6 +3708,192 @@ func (r *signalsResource) PreviewSubmit(ctx context.Context, body SubmitSignalIn
 		return nil, unexpectedAnswer(response, "the call was not answered as a dry run")
 	}
 	return &answer.Preview, nil
+}
+
+// StocksAPI is the operations of the "Stocks" group: what `Client.Stocks` holds.
+type StocksAPI interface {
+	// ListDividends: List stock dividends.
+	//
+	// Cash dividends of stocks and ETFs, newest first, with the announced ones. A dividend paid in shares is in `GET /v1/stocks/splits`. Narrow them with `symbol` and a range of ex-dividend dates (`start_date`, `end_date`, both included). Use them to mark a chart, or to adjust a price from before a dividend. A symbol that never paid one is an empty list, and a stock can have several on one day. The whole list is longer than its pages reach: to read the dividends of every stock, read one range of dates at a time. The list is updated once a day.
+	//
+	// Needs the `read:trading` scope.
+	ListDividends(ctx context.Context, params *ListStockDividendsParams, opts ...CallOption) (*StockDividendList, error)
+
+	// ListDividendsAll walks every page of ListDividends, from the cursor of params on, and yields the items one at a time (`for stockDividend, err := range ...ListDividendsAll(...)`).
+	// The walk ends at the first error, which it yields.
+	ListDividendsAll(ctx context.Context, params *ListStockDividendsParams, opts ...CallOption) iter.Seq2[StockDividend, error]
+
+	// ListSplits: List stock splits.
+	//
+	// Stock splits, reverse splits and stock dividends, newest first, with the announced ones that have not taken effect yet. Narrow them with `symbol` and a range of execution dates (`start_date`, `end_date`, both included). Use them to mark a chart, or to adjust a price or a quantity from before a split. A symbol that never split is an empty list, and a stock has at most one row a day. On a few days a stock has two splits, and `split_from` and `split_to` are the ratio of only one of them: to adjust a quantity, divide it by `historical_adjustment_factor`, which covers both. The list is updated once a day.
+	//
+	// Needs the `read:trading` scope.
+	ListSplits(ctx context.Context, params *ListStockSplitsParams, opts ...CallOption) (*StockSplitList, error)
+
+	// ListSplitsAll walks every page of ListSplits, from the cursor of params on, and yields the items one at a time (`for stockSplit, err := range ...ListSplitsAll(...)`).
+	// The walk ends at the first error, which it yields.
+	ListSplitsAll(ctx context.Context, params *ListStockSplitsParams, opts ...CallOption) iter.Seq2[StockSplit, error]
+}
+
+type stocksResource struct {
+	api   *genStocksService
+	token string
+}
+
+// ListStockDividendsParams are the optional parameters of ListDividends: a nil pointer leaves a parameter out.
+type ListStockDividendsParams struct {
+	// Symbol: Only the dividends of this stock or ETF (`AAPL`, `BRK.B`). A symbol that never paid one, or is not a stock, has none. Left out, the dividends of every stock.
+	Symbol *string
+	// StartDate: Only dividends with this `ex_dividend_date` or a later one, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: Only dividends with this `ex_dividend_date` or an earlier one, as YYYY-MM-DD. Left out, the announced ones are in the list too.
+	EndDate *string
+	// Limit: How many items one page holds.
+	Limit *int32
+	// Cursor: The cursor a previous page returned as `next_cursor`.
+	Cursor *string
+}
+
+func (p *ListStockDividendsParams) apply(request genApiListStockDividendsRequest) genApiListStockDividendsRequest {
+	if p == nil {
+		return request
+	}
+	if p.Symbol != nil {
+		request = request.Symbol(*p.Symbol)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.Limit != nil {
+		request = request.Limit(*p.Limit)
+	}
+	if p.Cursor != nil {
+		request = request.Cursor(*p.Cursor)
+	}
+	return request
+}
+
+// ListStockSplitsParams are the optional parameters of ListSplits: a nil pointer leaves a parameter out.
+type ListStockSplitsParams struct {
+	// Symbol: Only the splits of this stock or ETF (`AAPL`, `BRK.B`). A symbol that never split, or is not a stock, has none. Left out, the splits of every stock.
+	Symbol *string
+	// StartDate: Only splits with this `execution_date` or a later one, as YYYY-MM-DD.
+	StartDate *string
+	// EndDate: Only splits with this `execution_date` or an earlier one, as YYYY-MM-DD. Left out, the announced ones are in the list too.
+	EndDate *string
+	// Limit: How many items one page holds.
+	Limit *int32
+	// Cursor: The cursor a previous page returned as `next_cursor`.
+	Cursor *string
+}
+
+func (p *ListStockSplitsParams) apply(request genApiListStockSplitsRequest) genApiListStockSplitsRequest {
+	if p == nil {
+		return request
+	}
+	if p.Symbol != nil {
+		request = request.Symbol(*p.Symbol)
+	}
+	if p.StartDate != nil {
+		request = request.StartDate(*p.StartDate)
+	}
+	if p.EndDate != nil {
+		request = request.EndDate(*p.EndDate)
+	}
+	if p.Limit != nil {
+		request = request.Limit(*p.Limit)
+	}
+	if p.Cursor != nil {
+		request = request.Cursor(*p.Cursor)
+	}
+	return request
+}
+
+func (r *stocksResource) ListDividends(ctx context.Context, params *ListStockDividendsParams, opts ...CallOption) (*StockDividendList, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.ListStockDividends(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *stocksResource) ListDividendsAll(ctx context.Context, params *ListStockDividendsParams, opts ...CallOption) iter.Seq2[StockDividend, error] {
+	return func(yield func(StockDividend, error) bool) {
+		var next ListStockDividendsParams
+		if params != nil {
+			next = *params
+		}
+		for {
+			page, err := r.ListDividends(ctx, &next, opts...)
+			if err != nil {
+				var none StockDividend
+				yield(none, err)
+				return
+			}
+			for _, item := range page.Data {
+				if !yield(item, nil) {
+					return
+				}
+			}
+			cursor := page.Pagination.NextCursor
+			// A page that answers the cursor it was asked with would be asked again for ever: the walk ends instead.
+			if !page.Pagination.HasMore || cursor == nil || (next.Cursor != nil && *next.Cursor == *cursor) {
+				return
+			}
+			next.Cursor = cursor
+		}
+	}
+}
+
+func (r *stocksResource) ListSplits(ctx context.Context, params *ListStockSplitsParams, opts ...CallOption) (*StockSplitList, error) {
+	ctx = withCall(ctx, opts)
+	request := params.apply(r.api.ListStockSplits(withToken(ctx, r.token)))
+	result, response, err := request.Execute()
+	recordResponse(ctx, response, err)
+	if err != nil {
+		return nil, convertError(response, err)
+	}
+	if result == nil {
+		return nil, unexpectedAnswer(response, "the answer is empty")
+	}
+	return result, nil
+}
+
+func (r *stocksResource) ListSplitsAll(ctx context.Context, params *ListStockSplitsParams, opts ...CallOption) iter.Seq2[StockSplit, error] {
+	return func(yield func(StockSplit, error) bool) {
+		var next ListStockSplitsParams
+		if params != nil {
+			next = *params
+		}
+		for {
+			page, err := r.ListSplits(ctx, &next, opts...)
+			if err != nil {
+				var none StockSplit
+				yield(none, err)
+				return
+			}
+			for _, item := range page.Data {
+				if !yield(item, nil) {
+					return
+				}
+			}
+			cursor := page.Pagination.NextCursor
+			// A page that answers the cursor it was asked with would be asked again for ever: the walk ends instead.
+			if !page.Pagination.HasMore || cursor == nil || (next.Cursor != nil && *next.Cursor == *cursor) {
+				return
+			}
+			next.Cursor = cursor
+		}
+	}
 }
 
 // StrategiesAPI is the operations of the "Strategies" group: what `Client.Strategies` holds.

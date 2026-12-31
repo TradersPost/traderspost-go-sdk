@@ -30,11 +30,11 @@ func main() {
 		switch m := message.(type) {
 		case *traderspost.SnapshotMessage:
 			// The full state of the account: replace what you hold with it.
-			fmt.Println("snapshot of", m.Stream, "with", len(m.Orders), "orders and", len(m.Positions), "positions")
+			fmt.Println("snapshot of", m.Channel, "with", len(m.Data.Orders), "orders and", len(m.Data.Positions), "positions")
 		case *traderspost.OrderMessage:
-			fmt.Println(m.Event, m.Data.Symbol, m.Data.Status, m.Data.FilledQuantity)
+			fmt.Println(m.Event, m.Data.Order.Symbol, m.Data.Order.Status, m.Data.Order.FilledQuantity)
 		case *traderspost.PositionMessage:
-			fmt.Println("position", m.Data.Symbol, m.Data.Quantity)
+			fmt.Println("position", m.Data.Position.Symbol, m.Data.Position.Quantity)
 		case *traderspost.ReconnectingMessage:
 			fmt.Println("reconnecting in", m.Wait, "after", m.Reason) // the client resubscribes by itself
 		}

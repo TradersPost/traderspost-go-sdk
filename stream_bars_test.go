@@ -14,9 +14,9 @@ import (
 )
 
 func barFrame(timeframe, at, closePrice string, closed bool) map[string]any {
-	return map[string]any{"type": "bar", "ts": "2026-01-02T15:04:06Z", "subscriptions": []string{"sub_1"}, "source": map[string]any{"source": "massive"},
-		"data": map[string]any{"symbol": "AAPL", "timeframe": timeframe, "session": "regular", "time": "2026-01-02T" + at + ":00Z",
-			"open": "189.10", "high": "189.40", "low": "189.00", "close": closePrice, "volume": nil, "closed": closed}}
+	return map[string]any{"type": "bar", "ts": "2026-01-02T15:04:06Z", "subscriptions": []string{"sub_1"}, "context": map[string]any{"source": "massive"}, "channel": "bars", "event": nil, "occurred_at": nil,
+		"data": map[string]any{"bar": map[string]any{"symbol": "AAPL", "timeframe": timeframe, "session": "regular", "time": "2026-01-02T" + at + ":00Z",
+			"open": "189.10", "high": "189.40", "low": "189.00", "close": closePrice, "volume": nil, "closed": closed}}}
 }
 
 func barOf(t *testing.T, frame map[string]any) *BarMessage {
@@ -95,7 +95,7 @@ func TestABarIsTheRestBarWithItsSeries(t *testing.T) {
 	bar := barOf(t, frame)
 	want := StreamBar{Bar: Bar{Time: time.Date(2026, 1, 2, 15, 4, 0, 0, time.UTC), Open: "189.10", High: "189.40", Low: "189.00", Close: "189.20"},
 		Symbol: "AAPL", Timeframe: "7m", Session: "regular"}
-	if !reflect.DeepEqual(bar.Data, want) || bar.Source.Source != "massive" || bar.Ts.IsZero() {
+	if !reflect.DeepEqual(bar.Data.Bar, want) || bar.Context != (StreamContext{Source: "massive"}) || bar.Channel != StreamChannelBars || bar.Event != nil || bar.OccurredAt != nil || bar.Ts.IsZero() {
 		t.Fatalf("got %+v, want %+v", bar, want)
 	}
 
@@ -105,7 +105,7 @@ func TestABarIsTheRestBarWithItsSeries(t *testing.T) {
 		t.Fatalf("written as %s (%v)", encoded, err)
 	}
 
-	notABar, _ := json.Marshal(map[string]any{"type": "bar", "ts": "2026-01-02T15:04:06Z", "data": map[string]any{"symbol": "AAPL"}})
+	notABar, _ := json.Marshal(map[string]any{"type": "bar", "ts": "2026-01-02T15:04:06Z", "data": map[string]any{"bar": map[string]any{"symbol": "AAPL"}}})
 	if _, ok := decodeStreamMessage(notABar).(*UnknownMessage); !ok {
 		t.Fatal("a payload that is no bar must be unknown")
 	}
@@ -123,14 +123,14 @@ func TestAFullQueueDropsOnlyAFormingBarWithANewerState(t *testing.T) {
 	}
 	held := func(queue *streamQueue) (closes []string) {
 		for _, item := range queue.items {
-			closes = append(closes, item.(*BarMessage).Data.Close)
+			closes = append(closes, item.(*BarMessage).Data.Bar.Close)
 		}
 		return closes
 	}
 	otherSubscription := barFrame("1m", "15:04", "new", false)
 	otherSubscription["subscriptions"] = []string{"sub_2"}
 	otherSource := barFrame("1m", "15:04", "new", false)
-	otherSource["source"] = map[string]any{"source": "traderspost"}
+	otherSource["context"] = map[string]any{"source": "traderspost"}
 
 	for name, test := range map[string]struct {
 		queue *streamQueue

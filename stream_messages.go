@@ -11,9 +11,9 @@ import (
 //
 //	switch m := message.(type) {
 //	case *traderspost.QuoteMessage:
-//		fmt.Println(m.Data.Symbol, m.Data.Last)
+//		fmt.Println(m.Data.Quote.Symbol, m.Data.Quote.Last)
 //	case *traderspost.UnknownMessage:
-//		// a message type of a later version of the API: m.Raw() is its JSON
+//		// a message type of a later version of the API: m.Data is what it is about, m.Raw() its whole JSON
 //	}
 type StreamMessage interface {
 	// StreamType is the `type` of the message on the wire (`quote`, `order`, ...).
@@ -34,16 +34,16 @@ func (b *streamBase) setRaw(r []byte)      { b.raw = append(json.RawMessage(nil)
 
 type rawSetter interface{ setRaw([]byte) }
 
-// StreamAccountState is the state of one broker connection of a stream (`connecting`, `open`, `reconnecting` or `closed`): a value of a
-// later version of the API is kept as it is.
-type StreamAccountState string
+// StreamState is the state of what a StatusMessage is about (`connecting`, `open`, `reconnecting` or `closed`): a value of a later version
+// of the API is kept as it is.
+type StreamState string
 
 // The states this version knows.
 const (
-	StreamStateConnecting   StreamAccountState = "connecting"
-	StreamStateOpen         StreamAccountState = "open"
-	StreamStateReconnecting StreamAccountState = "reconnecting"
-	StreamStateClosed       StreamAccountState = "closed"
+	StreamStateConnecting   StreamState = "connecting"
+	StreamStateOpen         StreamState = "open"
+	StreamStateReconnecting StreamState = "reconnecting"
+	StreamStateClosed       StreamState = "closed"
 )
 
 // SnapshotReason is why a snapshot was sent (`subscribe`, `upstream_reconnected`, `client_requested`, `access_changed`): a value of a
@@ -58,13 +58,15 @@ const (
 	SnapshotAccessChanged       SnapshotReason = "access_changed"
 )
 
-// StreamOrigin says where a quote, bar, order or position came from: a broker account, or a market data source (`Source`).
-type StreamOrigin struct {
+// StreamContext says whose a message is, and only the fields of that one are set: a broker account (ConnectionAccountID, Mode, BrokerSlug
+// and PlatformBrokerSlug), a TradersPost market data source (Source) or your TradersPost account (AccountID).
+type StreamContext struct {
 	ConnectionAccountID string      `json:"connection_account_id,omitempty"`
 	Mode                TradingMode `json:"mode,omitempty"`
 	BrokerSlug          string      `json:"broker_slug,omitempty"`
 	PlatformBrokerSlug  string      `json:"platform_broker_slug,omitempty"`
 	Source              string      `json:"source,omitempty"`
+	AccountID           string      `json:"account_id,omitempty"`
 }
 
 // StreamAccount is one account of a hello, in the form the gateway lists it. Channels is what it carries: a TradersPost Paper account
@@ -128,12 +130,21 @@ type PongMessage struct {
 	ID string `json:"id"`
 }
 
-// QuoteMessage is the latest quote of a symbol. Decimals are strings.
+// QuoteData is what a quote message is about.
+type QuoteData struct {
+	Quote Quote `json:"quote"`
+}
+
+// QuoteMessage is the latest quote of a symbol. Decimals are strings. Event is nil: a quote names none. OccurredAt is when the source made
+// the quote, nil when it does not say.
 type QuoteMessage struct {
 	streamBase
-	Subscriptions []string     `json:"subscriptions"`
-	Source        StreamOrigin `json:"source"`
-	Data          Quote        `json:"data"`
+	Subscriptions []string      `json:"subscriptions"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
+	Event         *string       `json:"event"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Data          QuoteData     `json:"data"`
 }
 
 // StreamBar is a bar of the stream: the Bar that client.Bars.List answers, with the series it belongs to and whether it is over.
@@ -159,14 +170,22 @@ func (b StreamBar) MarshalJSON() ([]byte, error) {
 	}{bar(b.Bar), b.Symbol, b.Timeframe, b.Session, b.Closed})
 }
 
-// BarMessage is a candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same Data.Time. A closed bar
+// BarData is what a bar message is about.
+type BarData struct {
+	Bar StreamBar `json:"bar"`
+}
+
+// BarMessage is a candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same Data.Bar.Time. A closed bar
 // can be sent again, corrected. Bars missed while disconnected are not sent again: read them with client.Bars after a ConnectedMessage
-// whose Reconnected is true.
+// whose Reconnected is true. Event is nil: a bar names none. OccurredAt is nil when the source gives no time.
 type BarMessage struct {
 	streamBase
-	Subscriptions []string     `json:"subscriptions"`
-	Source        StreamOrigin `json:"source"`
-	Data          StreamBar    `json:"data"`
+	Subscriptions []string      `json:"subscriptions"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
+	Event         *string       `json:"event"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Data          BarData       `json:"data"`
 }
 
 // OrderEvent is what happened to an order (`created`, `updated`, `partially_filled`, `filled`, `canceled`, `rejected`, `expired`,
@@ -195,6 +214,14 @@ type StreamFill struct {
 	Price string `json:"price"`
 }
 
+// OrderData is what an order message is about: the order after a change, with the fill that caused it.
+type OrderData struct {
+	// Order is the complete order.
+	Order Order `json:"order"`
+	// Fill is nil when the change filled nothing.
+	Fill *StreamFill `json:"fill"`
+}
+
 // PositionChange is a change to one position, as the trading stream sends it: not a full Position. A position that was closed has Closed
 // set and a zero Quantity. AverageEntryPrice is nil when the broker does not report it.
 type PositionChange struct {
@@ -206,72 +233,110 @@ type PositionChange struct {
 	AverageEntryPrice *string      `json:"average_entry_price"`
 }
 
-// OrderMessage is the complete order after a change: Event says what happened, Data is the order and Fill the fill that caused a
-// (partial) fill. The account is on the message itself (StreamOrigin).
+// OrderMessage is the complete order after a change: Event says what happened, Data.Order is the order and Data.Fill the fill that caused a
+// (partial) fill. OccurredAt is when the broker says it happened, nil when it does not say.
 type OrderMessage struct {
 	streamBase
-	StreamOrigin
 	Subscriptions []string      `json:"subscriptions"`
-	Stream        StreamChannel `json:"stream"`
-	Seq           int64         `json:"seq"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
 	Event         OrderEvent    `json:"event"`
-	Data          Order         `json:"data"`
-	Fill          *StreamFill   `json:"fill,omitempty"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Seq           int64         `json:"seq"`
+	Data          OrderData     `json:"data"`
 }
 
-// PositionMessage is a change to one position (a PositionChange, not a full Position). The account is on the message itself (StreamOrigin).
+// PositionData is what a position message is about.
+type PositionData struct {
+	Position PositionChange `json:"position"`
+}
+
+// PositionMessage is a change to one position (a PositionChange, not a full Position). Event is nil: a position names none. OccurredAt is
+// nil when the broker gives no time.
 type PositionMessage struct {
 	streamBase
-	StreamOrigin
-	Subscriptions []string       `json:"subscriptions"`
-	Stream        StreamChannel  `json:"stream"`
-	Seq           int64          `json:"seq"`
-	Data          PositionChange `json:"data"`
+	Subscriptions []string      `json:"subscriptions"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
+	Event         *string       `json:"event"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Seq           int64         `json:"seq"`
+	Data          PositionData  `json:"data"`
 }
 
-// SnapshotMessage is the full state of the orders or positions stream of one account (the first message of each, and after a gap): replace
-// what you hold with it. A large state is cut into Parts chunks that share one Seq. Orders is filled for the `orders` stream and
-// Positions (full positions, with their profit and loss) for the `positions` stream.
+// SnapshotData is the items of a snapshot: Orders on the `orders` channel, Positions (full positions, with their profit and loss) on the
+// `positions` channel. The other one is nil.
+type SnapshotData struct {
+	Orders    []Order    `json:"orders,omitempty"`
+	Positions []Position `json:"positions,omitempty"`
+}
+
+// SnapshotMessage is the full state of the orders or positions channel of one account (the first message of each, and after a gap): replace
+// what you hold with it. A large state is cut into Parts chunks that share one Seq. Event and OccurredAt are nil: a snapshot tells a
+// state, not something that happened.
 type SnapshotMessage struct {
 	streamBase
-	StreamOrigin
-	SubscriptionID string         `json:"subscription_id"`
-	Stream         StreamChannel  `json:"stream"`
-	Seq            int64          `json:"seq"`
-	AsOf           time.Time      `json:"as_of"`
-	Reason         SnapshotReason `json:"reason"`
-	Part           int            `json:"part"`
-	Parts          int            `json:"parts"`
-	Orders         []Order        `json:"-"`
-	Positions      []Position     `json:"-"`
+	Subscriptions []string       `json:"subscriptions"`
+	Context       StreamContext  `json:"context"`
+	Channel       StreamChannel  `json:"channel"`
+	Event         *string        `json:"event"`
+	OccurredAt    *time.Time     `json:"occurred_at"`
+	Seq           int64          `json:"seq"`
+	AsOf          time.Time      `json:"as_of"`
+	Reason        SnapshotReason `json:"reason"`
+	Part          int            `json:"part"`
+	Parts         int            `json:"parts"`
+	Data          SnapshotData   `json:"data"`
 }
 
-// AccountStatusMessage says a broker connection of the stream is down, reconnecting or back.
-type AccountStatusMessage struct {
-	streamBase
-	StreamOrigin
-	Channel StreamChannel      `json:"channel"`
-	State   StreamAccountState `json:"state"`
-	Reason  string             `json:"reason"`
-	Since   time.Time          `json:"since"`
+// StreamStatus is the health of what the Context of a StatusMessage names. Reason is why it is not open (`auth_failed`, `upstream`, ...),
+// nil while it is open and when none is known. Since is when it took this state.
+type StreamStatus struct {
+	State  StreamState `json:"state"`
+	Reason *string     `json:"reason"`
+	Since  time.Time   `json:"since"`
 }
 
-// SourceStatusMessage says a market data feed is down, reconnecting or back.
-type SourceStatusMessage struct {
-	streamBase
-	Source  string             `json:"source"`
-	Channel StreamChannel      `json:"channel"`
-	State   StreamAccountState `json:"state"`
-	Reason  string             `json:"reason"`
-	Since   time.Time          `json:"since"`
+// StatusData is what a status message is about.
+type StatusData struct {
+	Status StreamStatus `json:"status"`
 }
 
-// AccessChangedMessage says the accounts the credential may stream changed. Compare GrantVersion for equality only.
-type AccessChangedMessage struct {
+// StatusMessage says that what Channel comes from is down, reconnecting or back. Context says whose health it is: a broker account
+// (ConnectionAccountID), a TradersPost market data feed (Source), or the app events of your TradersPost account (AccountID, on `signals`,
+// `trades` or `analytics`): while those are not `open` none arrive, and they are not replayed. Event is nil: a status names none.
+type StatusMessage struct {
 	streamBase
+	Subscriptions []string      `json:"subscriptions"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
+	Event         *string       `json:"event"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Data          StatusData    `json:"data"`
+}
+
+// StreamAccess is what changed in the accounts the credential may stream. Compare GrantVersion for equality only.
+type StreamAccess struct {
 	Added        []json.RawMessage `json:"added"`
 	Removed      []json.RawMessage `json:"removed"`
 	GrantVersion int64             `json:"grant_version"`
+}
+
+// AccessData is what an access.changed message is about.
+type AccessData struct {
+	Access StreamAccess `json:"access"`
+}
+
+// AccessChangedMessage says the accounts the credential may stream changed. It is about the whole connection: Subscriptions is empty, and
+// Context, Channel, Event and OccurredAt are nil.
+type AccessChangedMessage struct {
+	streamBase
+	Subscriptions []string       `json:"subscriptions"`
+	Context       *StreamContext `json:"context"`
+	Channel       *StreamChannel `json:"channel"`
+	Event         *string        `json:"event"`
+	OccurredAt    *time.Time     `json:"occurred_at"`
+	Data          AccessData     `json:"data"`
 }
 
 // ErrorMessage answers a command the gateway refused; the stream stays open.
@@ -290,37 +355,118 @@ type GoodbyeMessage struct {
 	ReconnectAfterMs int    `json:"reconnect_after_ms"`
 }
 
+// StreamSignal is the signal of a `signal` event: read the rest of it from REST.
+type StreamSignal struct {
+	ID        string `json:"id"`
+	WebhookID string `json:"webhook_id"`
+}
+
+// StreamTrade is the trade of a `trade` event: read the rest of it from REST.
+type StreamTrade struct {
+	ID             string      `json:"id"`
+	SubscriptionID string      `json:"subscription_id"`
+	StrategyID     string      `json:"strategy_id"`
+	Status         TradeStatus `json:"status"`
+}
+
+// StreamAnalytics is the account whose saved Analytics results an `analytics` event is about.
+type StreamAnalytics struct {
+	ID string `json:"id"`
+}
+
+// AppEventData is what an app event is about: the one of its type is set, the others are nil. All are nil for a type this version does
+// not know: read its object from Raw.
+type AppEventData struct {
+	Signal    *StreamSignal    `json:"signal,omitempty"`
+	Trade     *StreamTrade     `json:"trade,omitempty"`
+	Analytics *StreamAnalytics `json:"analytics,omitempty"`
+	raw       json.RawMessage
+}
+
+// Raw is the JSON of the data exactly as the gateway sent it.
+func (d AppEventData) Raw() json.RawMessage { return d.raw }
+
+// UnmarshalJSON reads the members this version knows and keeps the JSON for the others.
+func (d *AppEventData) UnmarshalJSON(raw []byte) error {
+	type data AppEventData
+	var read data
+	if err := json.Unmarshal(raw, &read); err != nil {
+		return err
+	}
+	*d = AppEventData(read)
+	if !bytes.Equal(raw, []byte("null")) {
+		d.raw = bytes.Clone(raw)
+	}
+	return nil
+}
+
 // AppEventMessage is an app event of the TradersPost account, from the events endpoint: a `signal` on `signals` (Event `created`), a
-// `trade` on `trades` (`submitted`, `failed`, `rejected`, `ignored`, `replaced`) or a kind added later, which arrives the same way
-// (StreamType and Stream name it). It belongs to AccountID, not to a broker connection. Data holds the members of the event (`id`,
-// `status`, ...), unknown ones included. Missed events are not replayed: read them from REST after you connect. EventID is unique, so
-// drop a repeat by it.
+// `trade` on `trades` (`submitted`, `failed`, `rejected`, `ignored`, `replaced`), an `analytics` on `analytics` (`updated`) or a kind added
+// later, which arrives the same way (StreamType and Channel name it, Data.Raw holds its object). It belongs to a TradersPost account
+// (Context.AccountID), not to a broker connection. OccurredAt is nil when the event gives no time. Missed events are not replayed: read
+// them from REST after you connect. EventID is unique, so drop a repeat by it.
 type AppEventMessage struct {
 	streamBase
-	Subscriptions []string       `json:"subscriptions"`
-	Stream        StreamChannel  `json:"stream"`
-	Event         string         `json:"event"`
-	EventID       string         `json:"event_id"`
-	AccountID     string         `json:"account_id"`
-	OccurredAt    time.Time      `json:"occurred_at"`
-	Data          map[string]any `json:"data"`
+	Subscriptions []string      `json:"subscriptions"`
+	Context       StreamContext `json:"context"`
+	Channel       StreamChannel `json:"channel"`
+	Event         string        `json:"event"`
+	EventID       string        `json:"event_id"`
+	OccurredAt    *time.Time    `json:"occurred_at"`
+	Data          AppEventData  `json:"data"`
 }
 
 // decodeAppEvent reads a frame of a type no other message has as an app event when it has the shape of one, so that a new kind needs no
 // new version of the SDK. It answers nil for any other frame.
 func decodeAppEvent(frame []byte) StreamMessage {
 	message := &AppEventMessage{}
-	if json.Unmarshal(frame, message) != nil || message.EventID == "" || message.Stream == "" || message.Event == "" ||
-		message.AccountID == "" || message.OccurredAt.IsZero() || message.Data == nil {
+	if json.Unmarshal(frame, message) != nil || message.EventID == "" || message.Channel == "" || message.Event == "" ||
+		message.Context.AccountID == "" || message.Data.raw == nil {
 		return nil
 	}
 	message.setRaw(frame)
 	return message
 }
 
-// UnknownMessage is a message of a type this version does not know (or one it could not decode): it never ends a stream.
+// UnknownMessage is a message of a type this version does not know (or one it could not decode): it never ends a stream. When it is an
+// event, it has the envelope of every event: StreamType names its kind and Data is the JSON of what it is about. A member the message does
+// not have, or that could not be read, is nil (Ts is zero).
 type UnknownMessage struct {
 	streamBase
+	Subscriptions []string        `json:"subscriptions"`
+	Context       *StreamContext  `json:"context"`
+	Channel       *StreamChannel  `json:"channel"`
+	Event         *string         `json:"event"`
+	OccurredAt    *time.Time      `json:"occurred_at"`
+	Data          json.RawMessage `json:"data"`
+}
+
+// readUnknown reads what it can of a frame, each member by itself, so that one it cannot read does not lose the others.
+func readUnknown(typ string, frame []byte) *UnknownMessage {
+	message := &UnknownMessage{streamBase: streamBase{Type: typ}}
+	message.setRaw(frame)
+	var members map[string]json.RawMessage
+	if json.Unmarshal(frame, &members) != nil {
+		return message
+	}
+	readMember(members["ts"], &message.Ts)
+	readMember(members["subscriptions"], &message.Subscriptions)
+	readMember(members["context"], &message.Context)
+	readMember(members["channel"], &message.Channel)
+	readMember(members["event"], &message.Event)
+	readMember(members["occurred_at"], &message.OccurredAt)
+	if data := members["data"]; !bytes.Equal(data, []byte("null")) {
+		message.Data = data
+	}
+	return message
+}
+
+// readMember sets into to the value of raw, and leaves it as it is when raw is not one.
+func readMember[T any](raw json.RawMessage, into *T) {
+	var value T
+	if json.Unmarshal(raw, &value) == nil {
+		*into = value
+	}
 }
 
 // StreamReason says why a connection of a Stream ended, or why the Stream did. A value of a later version of the SDK is kept as it is.
@@ -464,12 +610,12 @@ func decodeStreamMessage(frame []byte) StreamMessage {
 		Type string `json:"type"`
 	}
 	if err := json.Unmarshal(frame, &head); err != nil {
-		return &UnknownMessage{streamBase{Type: "undecodable", raw: append(json.RawMessage(nil), frame...)}}
+		return readUnknown("undecodable", frame)
 	}
 	if message := decodeAs(head.Type, frame); message != nil {
 		return message
 	}
-	return &UnknownMessage{streamBase{Type: head.Type, raw: append(json.RawMessage(nil), frame...)}}
+	return readUnknown(head.Type, frame)
 }
 
 var typePrefix = []byte(`{"type":"`)
@@ -510,11 +656,9 @@ func decodeAs(typ string, frame []byte) StreamMessage {
 	case "position":
 		message = &PositionMessage{}
 	case "snapshot":
-		return decodeSnapshot(frame)
-	case "account.status":
-		message = &AccountStatusMessage{}
-	case "source.status":
-		message = &SourceStatusMessage{}
+		message = &SnapshotMessage{}
+	case "status":
+		message = &StatusMessage{}
 	case "access.changed":
 		message = &AccessChangedMessage{}
 	case "error":
@@ -531,7 +675,7 @@ func decodeAs(typ string, frame []byte) StreamMessage {
 	if err := json.Unmarshal(read, message); err != nil {
 		return nil
 	}
-	if bar, ok := message.(*BarMessage); ok && (bar.Data.Symbol == "" || bar.Data.Time.IsZero()) {
+	if bar, ok := message.(*BarMessage); ok && (bar.Data.Bar.Symbol == "" || bar.Data.Bar.Time.IsZero()) {
 		return nil
 	}
 	message.(rawSetter).setRaw(frame)
@@ -551,33 +695,4 @@ func withoutUnreadableExpiry(frame []byte) []byte {
 		return frame
 	}
 	return read
-}
-
-// decodeSnapshot reads a snapshot in one pass over its items: the envelope with its data kept as one span, then the span as the orders or
-// the positions. A snapshot whose items are not what the API documents is nil (an *UnknownMessage for the caller).
-func decodeSnapshot(frame []byte) StreamMessage {
-	var envelope struct {
-		SnapshotMessage
-		Data json.RawMessage `json:"data"`
-	}
-	if json.Unmarshal(frame, &envelope) != nil {
-		return nil
-	}
-	snapshot := envelope.SnapshotMessage
-	if len(envelope.Data) == 0 {
-		snapshot.setRaw(frame)
-		return &snapshot
-	}
-	switch snapshot.Stream {
-	case StreamChannelOrders:
-		if json.Unmarshal(envelope.Data, &snapshot.Orders) != nil {
-			return nil
-		}
-	case StreamChannelPositions:
-		if json.Unmarshal(envelope.Data, &snapshot.Positions) != nil {
-			return nil
-		}
-	}
-	snapshot.setRaw(frame)
-	return &snapshot
 }

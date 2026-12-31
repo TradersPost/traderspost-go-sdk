@@ -29,7 +29,7 @@ func main() {
 		}
 		switch m := message.(type) {
 		case *traderspost.QuoteMessage:
-			fmt.Println(m.Data.Symbol, m.Data.Bid, m.Data.Ask) // decimals are strings
+			fmt.Println(m.Data.Quote.Symbol, m.Data.Quote.Bid, m.Data.Quote.Ask) // decimals are strings
 		case *traderspost.ReconnectingMessage:
 			fmt.Println("reconnecting in", m.Wait, "after", m.Reason) // the client resubscribes by itself
 		case *traderspost.EndedMessage:

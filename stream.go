@@ -1283,7 +1283,7 @@ func (q *streamQueue) push(ctx context.Context, message StreamMessage) bool {
 
 // barKey is what two states of one bar have in common.
 type barKey struct {
-	source                         StreamOrigin
+	context                        StreamContext
 	symbol, session, subscriptions string
 	timeframe                      BarTimeframe
 	time                           int64
@@ -1292,7 +1292,8 @@ type barKey struct {
 func barKeyOf(bar *BarMessage) barKey {
 	subscriptions := slices.Clone(bar.Subscriptions)
 	slices.Sort(subscriptions)
-	return barKey{bar.Source, bar.Data.Symbol, bar.Data.Session, strings.Join(subscriptions, " "), bar.Data.Timeframe, bar.Data.Time.UnixNano()}
+	state := bar.Data.Bar
+	return barKey{bar.Context, state.Symbol, state.Session, strings.Join(subscriptions, " "), state.Timeframe, state.Time.UnixNano()}
 }
 
 // supersededBar is the index of the oldest forming bar with a newer state of the same bar behind it (next is the message to add), -1
@@ -1309,7 +1310,7 @@ func supersededBar(items []StreamMessage, next StreamMessage) int {
 			continue
 		}
 		key := barKeyOf(bar)
-		if newer[key] && !bar.Data.Closed {
+		if newer[key] && !bar.Data.Bar.Closed {
 			oldest = i
 		}
 		newer[key] = true

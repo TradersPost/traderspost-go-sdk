@@ -90,7 +90,7 @@ type genConfiguration struct {
 func genNewConfiguration() *genConfiguration {
 	cfg := &genConfiguration{
 		DefaultHeader: make(map[string]string),
-		UserAgent:     "traderspost-go/0.6.0",
+		UserAgent:     "traderspost-go/0.7.0",
 		Debug:         false,
 		Servers: genServerConfigurations{
 			{

@@ -51,6 +51,8 @@ type genAPIClient struct {
 
 	Account *genAccountService
 
+	Analytics *genAnalyticsService
+
 	Bars *genBarsService
 
 	Brokers *genBrokersService
@@ -58,6 +60,8 @@ type genAPIClient struct {
 	ConnectionAccounts *genConnectionAccountsService
 
 	Connections *genConnectionsService
+
+	Market *genMarketService
 
 	Options *genOptionsService
 
@@ -68,6 +72,8 @@ type genAPIClient struct {
 	Quotes *genQuotesService
 
 	Signals *genSignalsService
+
+	Stocks *genStocksService
 
 	Strategies *genStrategiesService
 
@@ -109,15 +115,18 @@ func genNewAPIClient(cfg *genConfiguration) *genAPIClient {
 
 	// API Services
 	c.Account = (*genAccountService)(&c.common)
+	c.Analytics = (*genAnalyticsService)(&c.common)
 	c.Bars = (*genBarsService)(&c.common)
 	c.Brokers = (*genBrokersService)(&c.common)
 	c.ConnectionAccounts = (*genConnectionAccountsService)(&c.common)
 	c.Connections = (*genConnectionsService)(&c.common)
+	c.Market = (*genMarketService)(&c.common)
 	c.Options = (*genOptionsService)(&c.common)
 	c.Orders = (*genOrdersService)(&c.common)
 	c.Positions = (*genPositionsService)(&c.common)
 	c.Quotes = (*genQuotesService)(&c.common)
 	c.Signals = (*genSignalsService)(&c.common)
+	c.Stocks = (*genStocksService)(&c.common)
 	c.Strategies = (*genStrategiesService)(&c.common)
 	c.Streaming = (*genStreamingService)(&c.common)
 	c.Subscriptions = (*genSubscriptionsService)(&c.common)
