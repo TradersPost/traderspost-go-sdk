@@ -123,7 +123,7 @@ func TestACodeVerifierIsRandomAndAllowedByTheStandard(t *testing.T) {
 
 func TestTheScopesAndTheDefaultsAreTheOnesOfTheAPI(t *testing.T) {
 	vectors := loadVectors(t)
-	all := []Scope{ScopeReadAccount, ScopeReadTrading, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeWriteTradingLive, ScopeStreamMarket, ScopeStreamTrading, ScopeStreamEvents}
+	all := []Scope{ScopeReadAccount, ScopeReadTrading, ScopeReadAnalytics, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeWriteTradingLive, ScopeStreamMarket, ScopeStreamTrading, ScopeStreamEvents}
 	if joinScopes(all) != joinScopes(vectors.Scopes) || joinScopes(DefaultScopes()) != joinScopes(vectors.DefaultScopes) {
 		t.Fatalf("scopes %v defaults %v, want %v and %v", all, DefaultScopes(), vectors.Scopes, vectors.DefaultScopes)
 	}

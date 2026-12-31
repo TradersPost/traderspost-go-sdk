@@ -33,6 +33,8 @@ const (
 	ScopeWriteTradingLive  Scope = "write:trading:live"
 	ScopeStreamMarket      Scope = "stream:market"
 	ScopeStreamTrading     Scope = "stream:trading"
+	// ScopeReadAnalytics is the results of the Analytics page. It is not in DefaultScopes: ask for it on purpose.
+	ScopeReadAnalytics Scope = "read:analytics"
 	// ScopeStreamEvents is the events endpoint of the stream (app events). It is not in DefaultScopes: ask for it on purpose.
 	ScopeStreamEvents Scope = "stream:events"
 )
@@ -40,8 +42,8 @@ const (
 // DefaultAuthorizationURL is the sign-in page of the production API.
 const DefaultAuthorizationURL = "https://app.traderspost.io/oauth/authorize"
 
-// DefaultScopes are the scopes to ask for when the app has no reason to ask for more: everything except trading with real money and app
-// events, which an app asks for on purpose with ScopeWriteTradingLive and ScopeStreamEvents.
+// DefaultScopes are the scopes to ask for when the app has no reason to ask for more: everything except trading with real money,
+// trading analytics and app events, which an app asks for on purpose with ScopeWriteTradingLive, ScopeReadAnalytics and ScopeStreamEvents.
 func DefaultScopes() []Scope {
 	return []Scope{ScopeReadAccount, ScopeReadTrading, ScopeWriteConfig, ScopeWriteTradingPaper, ScopeStreamMarket, ScopeStreamTrading}
 }
@@ -651,7 +653,7 @@ func randomToken(n int) (string, error) {
 type AuthorizationParams struct {
 	// RedirectURI is where the person comes back to: one the app registered, exactly.
 	RedirectURI string
-	// Scopes are the permissions to ask for. Empty asks for the read scopes only (`read:account`, `read:trading`).
+	// Scopes are the permissions to ask for. Empty asks for the read scopes only (`read:account`, `read:trading`, `read:analytics`).
 	Scopes []Scope
 	// State ties the answer to this request. Empty makes a random one (the better choice).
 	State string

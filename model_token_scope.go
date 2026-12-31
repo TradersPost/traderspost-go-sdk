@@ -23,6 +23,7 @@ type TokenScope string
 const (
 	TokenScopeReadAccount       TokenScope = "read:account"
 	TokenScopeReadTrading       TokenScope = "read:trading"
+	TokenScopeReadAnalytics     TokenScope = "read:analytics"
 	TokenScopeWriteConfig       TokenScope = "write:config"
 	TokenScopeWriteTradingPaper TokenScope = "write:trading:paper"
 	TokenScopeWriteTradingLive  TokenScope = "write:trading:live"
@@ -35,6 +36,7 @@ const (
 var AllowedTokenScopeEnumValues = []TokenScope{
 	"read:account",
 	"read:trading",
+	"read:analytics",
 	"write:config",
 	"write:trading:paper",
 	"write:trading:live",

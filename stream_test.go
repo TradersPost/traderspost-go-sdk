@@ -153,7 +153,7 @@ func TestAStreamConnectsWithTheSubprotocolAndTheTicketAsABearerAndDeliversTypedM
 		hello(ctx, conn, time.Hour)
 		go readOps(ctx, conn, ops)
 		<-ops
-		send(ctx, conn, map[string]any{"type": "quote", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{"sub_1"}, "source": map[string]any{"connection_account_id": "acc-1", "mode": "paper", "broker_slug": "alpaca"}, "data": map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-19T15:00:00Z", "status": "realtime", "source": "alpaca"}})
+		send(ctx, conn, map[string]any{"type": "quote", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{"sub_1"}, "context": map[string]any{"connection_account_id": "acc-1", "mode": "paper", "broker_slug": "alpaca"}, "data": map[string]any{"quote": map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-19T15:00:00Z", "status": "realtime", "source": "alpaca"}}})
 		<-ctx.Done()
 	})
 	stream := NewStream(&fakeSessions{url: wsURL(g)}, MarketStream, WithStreamSubscription(QuoteSubscription("AAPL")))
@@ -168,7 +168,7 @@ func TestAStreamConnectsWithTheSubprotocolAndTheTicketAsABearerAndDeliversTypedM
 		t.Fatalf("want hello then subscribed, got %v %v", seen[0].StreamType(), seen[1].StreamType())
 	}
 	quote := seen[2].(*QuoteMessage)
-	if quote.Data.Symbol != "AAPL" || *quote.Data.Last != "338.6" || quote.Data.Mark != nil || quote.Source.ConnectionAccountID != "acc-1" || string(quote.Raw()) == "" {
+	if quote.Data.Quote.Symbol != "AAPL" || *quote.Data.Quote.Last != "338.6" || quote.Data.Quote.Mark != nil || quote.Context.ConnectionAccountID != "acc-1" || string(quote.Raw()) == "" {
 		t.Fatalf("unexpected quote %+v", quote)
 	}
 }
@@ -364,19 +364,20 @@ func TestAnUnknownMessageTypeAndGarbageAreDeliveredAsUnknownAndTheStreamGoesOn(t
 		hello(ctx, conn, time.Hour)
 		send(ctx, conn, map[string]any{"type": "from.the.future", "ts": "2026-12-19T15:00:00Z", "x": 1})
 		_ = conn.Write(ctx, websocket.MessageText, []byte("not json"))
-		send(ctx, conn, map[string]any{"type": "account.status", "ts": "2026-12-19T15:00:00Z", "connection_account_id": "acc-1", "mode": "live", "broker_slug": "tradovate", "platform_broker_slug": "tradovate", "channel": "orders", "state": "some_new_state"})
+		send(ctx, conn, map[string]any{"type": "status", "ts": "2026-12-19T15:00:00Z", "context": map[string]any{"connection_account_id": "acc-1", "mode": "live", "broker_slug": "tradovate", "platform_broker_slug": "tradovate"}, "channel": "orders",
+			"data": map[string]any{"status": map[string]any{"state": "some_new_state"}}})
 		// Read (and so answer the close frame of) the client: a gateway that never reads makes the client's close wait its 5 s handshake timeout.
 		_ = conn.CloseRead(ctx)
 		<-ctx.Done()
 	})
 	stream := NewStream(&fakeSessions{url: wsURL(g)}, TradingStream)
-	seen, err := collect(t, stream, isType("account.status"))
+	seen, err := collect(t, stream, isType("status"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	future, garbage := seen[1].(*UnknownMessage), seen[2].(*UnknownMessage)
-	status := seen[3].(*AccountStatusMessage)
-	if future.StreamType() != "from.the.future" || !strings.Contains(string(future.Raw()), `"x":1`) || garbage.StreamType() != "undecodable" || status.State != "some_new_state" || status.ConnectionAccountID != "acc-1" || status.Channel != StreamChannelOrders {
+	status := seen[3].(*StatusMessage)
+	if future.StreamType() != "from.the.future" || !strings.Contains(string(future.Raw()), `"x":1`) || garbage.StreamType() != "undecodable" || status.Data.Status.State != "some_new_state" || status.Context.ConnectionAccountID != "acc-1" || status.Channel != StreamChannelOrders {
 		t.Fatalf("unexpected messages %+v %+v %+v", future, garbage, status)
 	}
 }
@@ -385,9 +386,9 @@ func TestASlowConsumerLosesOldQuotesAndNeverAnOrderOrASnapshot(t *testing.T) {
 	g := newGateway(t, func(n int, conn *websocket.Conn, ctx context.Context) {
 		hello(ctx, conn, time.Hour)
 		for i := range 50 {
-			send(ctx, conn, map[string]any{"type": "quote", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{}, "source": map[string]any{"source": "massive"}, "data": map[string]any{"symbol": "AAPL", "last": string(rune('0' + i%10))}})
+			send(ctx, conn, map[string]any{"type": "quote", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{}, "context": map[string]any{"source": "massive"}, "data": map[string]any{"quote": map[string]any{"symbol": "AAPL", "last": string(rune('0' + i%10))}}})
 		}
-		send(ctx, conn, map[string]any{"type": "snapshot", "ts": "2026-12-19T15:00:00Z", "subscription_id": "sub_1", "connection_account_id": "acc-1", "mode": "paper", "broker_slug": "alpaca", "platform_broker_slug": "alpaca", "stream": "positions", "seq": 1, "as_of": "2026-12-19T15:00:00Z", "reason": "subscribe", "part": 1, "parts": 1, "data": []any{map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "side": "long", "quantity": "10", "average_entry_price": "150", "unrealized_pl": "5", "market_value": "1505"}}})
+		send(ctx, conn, map[string]any{"type": "snapshot", "ts": "2026-12-19T15:00:00Z", "subscriptions": []string{"sub_1"}, "context": map[string]any{"connection_account_id": "acc-1", "mode": "paper", "broker_slug": "alpaca", "platform_broker_slug": "alpaca"}, "channel": "positions", "seq": 1, "as_of": "2026-12-19T15:00:00Z", "reason": "subscribe", "part": 1, "parts": 1, "data": map[string]any{"positions": []any{map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "side": "long", "quantity": "10", "average_entry_price": "150", "unrealized_pl": "5", "market_value": "1505"}}}})
 		<-ctx.Done()
 	})
 	stream := NewStream(&fakeSessions{url: wsURL(g)}, TradingStream, WithStreamQueueSize(4))
@@ -416,7 +417,7 @@ func TestASlowConsumerLosesOldQuotesAndNeverAnOrderOrASnapshot(t *testing.T) {
 			break
 		}
 	}
-	if snapshot == nil || len(snapshot.Positions) != 1 || snapshot.Positions[0].Quantity != "10" || snapshot.Reason != SnapshotSubscribe || quotes >= 50 {
+	if snapshot == nil || len(snapshot.Data.Positions) != 1 || snapshot.Data.Positions[0].Quantity != "10" || snapshot.Reason != SnapshotSubscribe || quotes >= 50 {
 		t.Fatalf("want the snapshot and fewer quotes than were sent: %d quotes, %+v", quotes, snapshot)
 	}
 }
@@ -757,6 +758,14 @@ func realFrames(t *testing.T) []sharedFrame {
 	return document.Frames
 }
 
+// wireTime is a time as the gateway writes it, nil for none.
+func wireTime(at *time.Time) any {
+	if at == nil {
+		return nil
+	}
+	return at.UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
 // factsOf is what a decoded message says, in the words of the shared expectations (the wire's names, the same list in every SDK).
 func factsOf(t *testing.T, message StreamMessage) map[string]any {
 	t.Helper()
@@ -772,37 +781,38 @@ func factsOf(t *testing.T, message StreamMessage) map[string]any {
 	case *SubscribedMessage:
 		return map[string]any{"type": "subscribed", "subscription_id": m.SubscriptionID}
 	case *SnapshotMessage:
-		facts := map[string]any{"type": "snapshot", "stream": string(m.Stream), "seq": float64(m.Seq), "reason": string(m.Reason), "part": float64(m.Part), "parts": float64(m.Parts)}
-		if m.Stream == StreamChannelOrders {
-			facts["items"], facts["symbol"] = float64(len(m.Orders)), m.Orders[0].Symbol
+		facts := map[string]any{"type": "snapshot", "channel": string(m.Channel), "seq": float64(m.Seq), "reason": string(m.Reason), "part": float64(m.Part), "parts": float64(m.Parts)}
+		if m.Channel == StreamChannelOrders {
+			facts["items"], facts["symbol"] = float64(len(m.Data.Orders)), m.Data.Orders[0].Symbol
 		} else {
-			facts["items"], facts["symbol"] = float64(len(m.Positions)), m.Positions[0].Symbol
+			facts["items"], facts["symbol"] = float64(len(m.Data.Positions)), m.Data.Positions[0].Symbol
 		}
 		return facts
 	case *OrderMessage:
 		var fill any
-		if m.Fill != nil {
-			fill = m.Fill.Price
+		if m.Data.Fill != nil {
+			fill = m.Data.Fill.Price
 		}
 		return map[string]any{
-			"type": "order", "event": string(m.Event), "seq": float64(m.Seq), "id": *m.Data.Id, "status": string(m.Data.Status), "symbol": m.Data.Symbol,
-			"quantity": m.Data.Quantity, "filled_quantity": m.Data.FilledQuantity, "fill_price": fill,
+			"type": "order", "event": string(m.Event), "seq": float64(m.Seq), "id": *m.Data.Order.Id, "status": string(m.Data.Order.Status), "symbol": m.Data.Order.Symbol,
+			"quantity": m.Data.Order.Quantity, "filled_quantity": m.Data.Order.FilledQuantity, "fill_price": fill, "occurred_at": wireTime(m.OccurredAt),
 		}
 	case *PositionMessage:
 		return map[string]any{
-			"type": "position", "seq": float64(m.Seq), "symbol": m.Data.Symbol, "side": string(m.Data.Side), "closed": m.Data.Closed,
-			"quantity": m.Data.Quantity, "average_entry_price": text(m.Data.AverageEntryPrice),
+			"type": "position", "seq": float64(m.Seq), "symbol": m.Data.Position.Symbol, "side": string(m.Data.Position.Side), "closed": m.Data.Position.Closed,
+			"quantity": m.Data.Position.Quantity, "average_entry_price": text(m.Data.Position.AverageEntryPrice),
 		}
 	case *QuoteMessage:
-		return map[string]any{"type": "quote", "symbol": m.Data.Symbol, "bid": text(m.Data.Bid), "ask": text(m.Data.Ask), "broker_slug": m.Source.BrokerSlug}
+		return map[string]any{"type": "quote", "symbol": m.Data.Quote.Symbol, "bid": text(m.Data.Quote.Bid), "ask": text(m.Data.Quote.Ask), "broker_slug": m.Context.BrokerSlug, "occurred_at": wireTime(m.OccurredAt)}
 	case *BarMessage:
 		return map[string]any{
-			"type": "bar", "symbol": m.Data.Symbol, "timeframe": string(m.Data.Timeframe), "session": m.Data.Session, "time": m.Data.Time.Format(time.RFC3339),
-			"open": m.Data.Open, "high": m.Data.High, "low": m.Data.Low, "close": m.Data.Close, "volume": text(m.Data.Volume), "closed": m.Data.Closed,
-			"broker_slug": m.Source.BrokerSlug,
+			"type": "bar", "symbol": m.Data.Bar.Symbol, "timeframe": string(m.Data.Bar.Timeframe), "session": m.Data.Bar.Session, "time": m.Data.Bar.Time.Format(time.RFC3339),
+			"open": m.Data.Bar.Open, "high": m.Data.Bar.High, "low": m.Data.Bar.Low, "close": m.Data.Bar.Close, "volume": text(m.Data.Bar.Volume), "closed": m.Data.Bar.Closed,
+			"broker_slug": m.Context.BrokerSlug,
 		}
-	case *AccountStatusMessage:
-		return map[string]any{"type": "account.status", "state": string(m.State), "channel": string(m.Channel)}
+	case *StatusMessage:
+		return map[string]any{"type": "status", "state": string(m.Data.Status.State), "reason": text(m.Data.Status.Reason), "channel": string(m.Channel),
+			"connection_account_id": m.Context.ConnectionAccountID, "occurred_at": wireTime(m.OccurredAt)}
 	case *ErrorMessage:
 		return map[string]any{"type": "error", "code": m.Code, "message": m.Message}
 	}
@@ -821,18 +831,40 @@ func TestRealFramesDecodeThroughTheDecoder(t *testing.T) {
 		// What the facts leave out: the envelope and the typed values of the account the frame is of.
 		switch m := message.(type) {
 		case *OrderMessage:
-			if m.ConnectionAccountID == "" || m.Mode != TradingModePaper || m.BrokerSlug != "alpaca" || len(m.Subscriptions) != 1 || m.Ts.IsZero() || m.Stream != StreamChannelOrders {
+			if m.Context.ConnectionAccountID == "" || m.Context.Mode != TradingModePaper || m.Context.BrokerSlug != "alpaca" || len(m.Subscriptions) != 1 || m.Ts.IsZero() || m.Channel != StreamChannelOrders {
 				t.Fatalf("%s lost the account or the envelope: %+v", entry.Name, m)
 			}
 		case *PositionMessage:
-			if m.ConnectionAccountID == "" || m.Stream != StreamChannelPositions || m.Ts.IsZero() {
+			if m.Context.ConnectionAccountID == "" || m.Channel != StreamChannelPositions || m.Event != nil || m.OccurredAt != nil || m.Ts.IsZero() {
 				t.Fatalf("%s lost the account or the envelope: %+v", entry.Name, m)
 			}
 		case *SnapshotMessage:
-			if m.ConnectionAccountID == "" || m.AsOf.IsZero() {
+			if m.Context.ConnectionAccountID == "" || len(m.Subscriptions) != 1 || m.AsOf.IsZero() {
 				t.Fatalf("%s lost its envelope: %+v", entry.Name, m)
 			}
 		}
+	}
+}
+
+func TestAnOrderAndItsFillAreReadTogether(t *testing.T) {
+	filled, unfilled := 0, 0
+	for _, entry := range realFrames(t) {
+		encoded, _ := json.Marshal(entry.Frame)
+		order, ok := decodeStreamMessage(encoded).(*OrderMessage)
+		if !ok {
+			continue
+		}
+		if order.Data.Fill == nil {
+			unfilled++
+			continue
+		}
+		filled++
+		if order.Event != OrderEventFilled || order.Data.Fill.ExecutionID == "" || order.Data.Fill.Quantity != order.Data.Order.FilledQuantity || order.OccurredAt == nil {
+			t.Errorf("%s: %+v", entry.Name, order)
+		}
+	}
+	if filled == 0 || unfilled == 0 {
+		t.Fatalf("want orders with and without a fill, got %d and %d", filled, unfilled)
 	}
 }
 
@@ -959,8 +991,8 @@ func TestAMarketOnlySessionWithAPaperAccountDeliversQuotesTaggedWithItsId(t *tes
 	ops := make(chan map[string]any, 16)
 	subscribed := make(chan map[string]any, 1)
 	g := marketOnlyGateway(t, ops, subscribed, map[string]any{"type": "quote", "ts": "2026-12-20T12:00:00Z", "subscriptions": []string{"sub_1"},
-		"source": map[string]any{"connection_account_id": "ca_paper", "mode": "paper", "broker_slug": "traderspost", "platform_broker_slug": "traderspost"},
-		"data":   map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-20T12:00:00Z", "status": "realtime", "source": "massive"}})
+		"context": map[string]any{"connection_account_id": "ca_paper", "mode": "paper", "broker_slug": "traderspost", "platform_broker_slug": "traderspost"},
+		"data":    map[string]any{"quote": map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-20T12:00:00Z", "status": "realtime", "source": "massive"}}})
 	stream := NewStream(marketOnly{url: wsURL(g)}, MarketStream, append(newQuiet(), WithStreamSubscription(QuoteSubscription("AAPL")))...)
 	seen, err := collect(t, stream, isType("quote"))
 	if err != nil {
@@ -971,7 +1003,7 @@ func TestAMarketOnlySessionWithAPaperAccountDeliversQuotesTaggedWithItsId(t *tes
 		t.Fatalf("a Paper account with only quotes must parse, got %+v", hello.Accounts)
 	}
 	quote := seen[len(seen)-1].(*QuoteMessage)
-	if quote.Source.ConnectionAccountID != "ca_paper" || quote.Source.Source != "" || quote.Data.Symbol != "AAPL" {
+	if quote.Context.ConnectionAccountID != "ca_paper" || quote.Context.Source != "" || quote.Data.Quote.Symbol != "AAPL" {
 		t.Fatalf("the quote must be tagged with the Paper account's id, got %+v", quote)
 	}
 	if g.header(1).Get("Authorization") != "Bearer ticket-m" {
@@ -986,8 +1018,8 @@ func TestAMarketOnlySessionWithAPaperAccountDeliversQuotesTaggedWithItsId(t *tes
 func TestAMarketOnlySessionDeliversQuotesFromASourceSubscription(t *testing.T) {
 	ops := make(chan map[string]any, 16)
 	subscribed := make(chan map[string]any, 1)
-	g := marketOnlyGateway(t, ops, subscribed, map[string]any{"type": "quote", "ts": "2026-12-20T12:00:00Z", "subscriptions": []string{"sub_1"}, "source": map[string]any{"source": "massive"},
-		"data": map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-20T12:00:00Z", "status": "realtime", "source": "massive"}})
+	g := marketOnlyGateway(t, ops, subscribed, map[string]any{"type": "quote", "ts": "2026-12-20T12:00:00Z", "subscriptions": []string{"sub_1"}, "context": map[string]any{"source": "massive"},
+		"data": map[string]any{"quote": map[string]any{"symbol": "AAPL", "asset_class": "us_equity", "bid": "338.50", "ask": "338.75", "last": "338.6", "mark": nil, "quoted_at": "2026-12-20T12:00:00Z", "status": "realtime", "source": "massive"}}})
 	subscription := QuoteSubscription("AAPL")
 	subscription.Sources = []string{"massive"}
 	stream := NewStream(marketOnly{url: wsURL(g)}, MarketStream, append(newQuiet(), WithStreamSubscription(subscription))...)
@@ -1000,7 +1032,7 @@ func TestAMarketOnlySessionDeliversQuotesFromASourceSubscription(t *testing.T) {
 		t.Fatalf("unexpected hello %+v", hello)
 	}
 	quote := seen[len(seen)-1].(*QuoteMessage)
-	if quote.Source.Source != "massive" || quote.Source.ConnectionAccountID != "" {
+	if quote.Context.Source != "massive" || quote.Context.ConnectionAccountID != "" {
 		t.Fatalf("unexpected quote %+v", quote)
 	}
 	command := <-subscribed
@@ -1039,7 +1071,7 @@ func TestAFrameIsReadTheSameWhereverItsTypeIsAndWhateverItsTypeIs(t *testing.T) 
 		{"truncated", `{"type":"pong","ts":`, "undecodable"},
 		{"not an object", `[1]`, "undecodable"},
 		{"an escaped type", `{"type":"pong"}`, "pong"},
-		{"a snapshot without data", `{"type":"snapshot","stream":"orders","seq":1}`, "snapshot"},
+		{"a snapshot without data", `{"type":"snapshot","channel":"orders","seq":1}`, "snapshot"},
 	}
 	for _, c := range cases {
 		message := decodeStreamMessage([]byte(c.frame))

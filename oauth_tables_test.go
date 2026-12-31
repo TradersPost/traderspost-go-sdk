@@ -429,7 +429,7 @@ func TestThePublicNamesAreTheOnesOfTheManifest(t *testing.T) {
 	}
 
 	// The scopes, with their strings, and the defaults helper.
-	scopes := map[string]Scope{"ScopeReadAccount": ScopeReadAccount, "ScopeReadTrading": ScopeReadTrading, "ScopeWriteConfig": ScopeWriteConfig, "ScopeWriteTradingPaper": ScopeWriteTradingPaper, "ScopeWriteTradingLive": ScopeWriteTradingLive, "ScopeStreamMarket": ScopeStreamMarket, "ScopeStreamTrading": ScopeStreamTrading, "ScopeStreamEvents": ScopeStreamEvents}
+	scopes := map[string]Scope{"ScopeReadAccount": ScopeReadAccount, "ScopeReadTrading": ScopeReadTrading, "ScopeReadAnalytics": ScopeReadAnalytics, "ScopeWriteConfig": ScopeWriteConfig, "ScopeWriteTradingPaper": ScopeWriteTradingPaper, "ScopeWriteTradingLive": ScopeWriteTradingLive, "ScopeStreamMarket": ScopeStreamMarket, "ScopeStreamTrading": ScopeStreamTrading, "ScopeStreamEvents": ScopeStreamEvents}
 	listed := 0
 	for value, spellings := range api.Scopes {
 		name := spellings["go"]

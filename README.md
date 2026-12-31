@@ -8,7 +8,7 @@ read and change your account, strategies, subscriptions, orders and positions fr
 | Package | module `github.com/TradersPost/traderspost-go-sdk` (import it as `traderspost`) |
 | Requires | Go 1.26 or newer |
 | API | `https://api.traderspost.io`, version 1 (`/v1`) |
-| Status | **Preview.** Version 0.6.0 is published to the Go module proxy. |
+| Status | **Preview.** Version 0.7.0 is published to the Go module proxy. |
 
 ## Install
 
@@ -385,7 +385,7 @@ func main() {
 
 ## The client
 
-`traderspost.Client` is the entry point. It has one field per group of the API (`Account`, `Brokers`, `ConnectionAccounts`, `Connections`, `Options`, `Orders`, `Positions`, `Quotes`, `Signals`, `Strategies`, `Streaming`, `Subscriptions`, `Tickers` and `Trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation.
+`traderspost.Client` is the entry point. It has one field per group of the API (`Account`, `Brokers`, `ConnectionAccounts`, `Connections`, `Market`, `Options`, `Orders`, `Positions`, `Quotes`, `Signals`, `Stocks`, `Strategies`, `Streaming`, `Subscriptions`, `Tickers` and `Trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation.
 
 A call takes a context, the identifiers of the path, the required query parameters, the body when the operation has one,
 and last a pointer to the optional parameters, which may be `nil`; it answers a model of the package and an error. The body is always
@@ -714,6 +714,16 @@ connects each socket with its ticket, subscribes, and opens only the sockets you
 orders and positions the trading endpoint, app events the events endpoint. A plan allows a few connections for each endpoint (the `limits` of the session say how many), and
 a newer connection beyond that closes the oldest with `4409`.
 
+### Events
+
+Whatever the server tells you about something is an **event**, and every event has the same fields: `type`, `ts`, `subscriptions` (which of
+yours it is for), `context` (whose it is: a connection account, a market data `source` or your TradersPost `account_id`), `channel`, `event`
+(what happened), `occurred_at` (when, as its source says) and `data`. A field that does not apply is null. `data` holds named objects:
+an order event has `order` and `fill`, a position event `position`, and so on.
+
+The server may add new types of event, new values and new fields at any time. The SDK hands you an event of a type it does not know with all of
+these fields readable, and never fails on a value or a field it does not know: ignore what you have no use for.
+
 `NewStream` keeps one WebSocket on one endpoint connected: quotes and bars on `traderspost.MarketStream`, orders and positions on
 `traderspost.TradingStream`, app events on `traderspost.EventsStream`. Run one stream for each endpoint you use; they are independent. Messages arrive through a range-over-func iterator,
 in order, across reconnects.
@@ -750,7 +760,7 @@ func main() {
 		}
 		switch m := message.(type) {
 		case *traderspost.QuoteMessage:
-			fmt.Println(m.Data.Symbol, m.Data.Bid, m.Data.Ask) // decimals are strings
+			fmt.Println(m.Data.Quote.Symbol, m.Data.Quote.Bid, m.Data.Quote.Ask) // decimals are strings
 		case *traderspost.ReconnectingMessage:
 			fmt.Println("reconnecting in", m.Wait, "after", m.Reason) // the client resubscribes by itself
 		case *traderspost.EndedMessage:
@@ -795,11 +805,11 @@ func main() {
 		switch m := message.(type) {
 		case *traderspost.SnapshotMessage:
 			// The full state of the account: replace what you hold with it.
-			fmt.Println("snapshot of", m.Stream, "with", len(m.Orders), "orders and", len(m.Positions), "positions")
+			fmt.Println("snapshot of", m.Channel, "with", len(m.Data.Orders), "orders and", len(m.Data.Positions), "positions")
 		case *traderspost.OrderMessage:
-			fmt.Println(m.Event, m.Data.Symbol, m.Data.Status, m.Data.FilledQuantity)
+			fmt.Println(m.Event, m.Data.Order.Symbol, m.Data.Order.Status, m.Data.Order.FilledQuantity)
 		case *traderspost.PositionMessage:
-			fmt.Println("position", m.Data.Symbol, m.Data.Quantity)
+			fmt.Println("position", m.Data.Position.Symbol, m.Data.Position.Quantity)
 		case *traderspost.ReconnectingMessage:
 			fmt.Println("reconnecting in", m.Wait, "after", m.Reason) // the client resubscribes by itself
 		}
@@ -828,18 +838,27 @@ for message, err := range stream.Messages(ctx) {
 	case *traderspost.AppEventMessage:
 		if !seen[m.EventID] {
 			seen[m.EventID] = true
-			fmt.Println(m.Stream, m.Event, m.Data["id"], m.OccurredAt)
+			switch {
+			case m.Data.Signal != nil:
+				fmt.Println("signal", m.Event, m.Data.Signal.ID)
+			case m.Data.Trade != nil:
+				fmt.Println("trade", m.Event, m.Data.Trade.ID, m.Data.Trade.Status)
+			}
 		}
 	}
 }
 ```
 
 `AppEventSubscription` asks for `signals` and `trades`; name channels to take only those, or one added later. A new kind of event
-arrives as an `*AppEventMessage` too.
+arrives as an `*AppEventMessage` too: `StreamType()` names it and `Data.Raw()` is the JSON of what it is about.
 
-Messages are typed (`*QuoteMessage`, `*BarMessage`, `*OrderMessage`, `*PositionMessage`, `*SnapshotMessage`, `*AccountStatusMessage`, ...), decimals stay strings, and every message keeps its JSON in `Raw()`. A type or field this version does not know never ends a stream: it arrives as `*UnknownMessage`. Enumerations keep a value they do not know.
+Messages are typed (`*QuoteMessage`, `*BarMessage`, `*OrderMessage`, `*PositionMessage`, `*SnapshotMessage`, `*StatusMessage`, ...), decimals stay strings, and every message keeps its JSON in `Raw()`. A type or field this version does not know never ends a stream: a message of such a type arrives as an `*UnknownMessage`, with the envelope of the event (`Subscriptions`, `Context`, `Channel`, `Event`, `OccurredAt`, each nil when the message has none) and its `Data` as JSON. Enumerations keep a value they do not know.
 
-An `*OrderMessage` carries what happened in `Event` (`traderspost.OrderEventFilled`, ...), the whole order in `Data` (a `traderspost.Order`) and, for a fill, the fill in `Fill` (`*traderspost.StreamFill`: `Quantity`, `Price`, `ExecutionID`). A `*PositionMessage` carries a `traderspost.PositionChange` in `Data` (`Symbol`, `Side`, `Quantity`, `Closed`, and `AverageEntryPrice`, a `*string` that is nil when the broker does not report it); a `*SnapshotMessage` holds full `traderspost.Position` values in `Positions` and orders in `Orders`. The account of an order, position or snapshot is on the message itself (`m.ConnectionAccountID`, `m.Mode`, `m.BrokerSlug`); a quote or a bar has it in `m.Source`.
+An `*OrderMessage` carries what happened in `Event` (`traderspost.OrderEventFilled`, ...), the whole order in `Data.Order` (a `traderspost.Order`) and the fill that caused it in `Data.Fill` (`*traderspost.StreamFill`: `Quantity`, `Price`, `ExecutionID`), nil when nothing filled. A `*QuoteMessage` carries a `traderspost.Quote` in `Data.Quote`. A `*PositionMessage` carries a `traderspost.PositionChange` in `Data.Position` (`Symbol`, `Side`, `Quantity`, `Closed`, and `AverageEntryPrice`, a `*string` that is nil when the broker does not report it); a `*SnapshotMessage` holds full `traderspost.Position` values in `Data.Positions` or orders in `Data.Orders`, by its `Channel`.
+
+Every event says whose it is in `Context` (a `traderspost.StreamContext`): a broker account (`ConnectionAccountID`, `Mode`, `BrokerSlug`, `PlatformBrokerSlug`), a TradersPost market data source (`Source`) or your TradersPost account (`AccountID`); the other fields are empty. `Channel` names the channel, `Event` what happened (nil on an event that names nothing, such as a quote) and `OccurredAt` when, a `*time.Time` that is nil when the source gives no time; `Ts` is when the server sent the message. An `*AccessChangedMessage` is about the whole connection: its `Subscriptions` are empty and its `Context` is nil.
+
+A `*StatusMessage` says that a broker connection, a market data feed or your app events went down or came back: `Context` says which, and `Data.Status` has the `State` (`traderspost.StreamStateOpen`, ...), the `Reason` (a `*string`, nil while it is open and when none is known) and `Since`. While your app events are not `open`, none arrive.
 
 `client.Streaming.Open(ctx, nil)` opens a session by itself; you never call it for a stream.
 ### Subscriptions
@@ -872,8 +891,7 @@ stream.Unsubscribe(id)
 
 The events endpoint tells you what happens on your account: `signals` as they are received and `trades` as they are done.
 Name the `analytics` channel to hear when your saved Analytics results change. The token needs `stream:events`, which is not among the scopes an OAuth sign-in asks for by default: ask for it. An event names what happened (`type`,
-`event`) and carries the ids to read it with in `data`. New kinds of event and new `event` values are added over time, so pass through or
-ignore what you do not know.
+`event`), and `data` carries the ids to read it with, under the event's `type` (`data.trade`).
 
 There is no `seq`, snapshot or replay. An event that happens while you are not connected is not sent later: after every connect and
 reconnect, read what you need from the REST API. Now and then an event arrives twice: drop a repeat by its `event_id`.
@@ -892,10 +910,16 @@ carries orders and positions) is never retried: the stream ends at once, without
 trading endpoint. A token with only `stream:trading` and no account that streams orders or positions has no session at all: the API
 answers `422` `no_streamable_accounts`.
 
+### Accounts whose broker streams no quotes
+
+An account whose broker streams no quotes (Tradovate, for example) has the channels `quotes` and `bars` too. They carry TradersPost's own
+market data, tagged with the account's id, and the `source` inside each quote is `traderspost`. There are no bars of futures
+yet. Read the history of its bars from the market data source `traderspost`, not from the account.
+
 ### Live bars
 
 A chart needs the bars there are and the ones that come. Read the first with a `list` of the bars resource, stream the second, and take both
-from the same account or source: the bars of two sources differ.
+from the same account or source: the bars of two sources differ. An account whose broker streams no quotes is the exception above.
 
 
 ```go
@@ -919,12 +943,12 @@ for message, err := range stream.Messages(ctx) {
 			chart[bar.Time.Unix()] = bar
 		}
 	case *traderspost.BarMessage:
-		chart[m.Data.Time.Unix()] = m.Data.Bar // forming, then m.Data.Closed is true
+		chart[m.Data.Bar.Time.Unix()] = m.Data.Bar.Bar // forming, then m.Data.Bar.Closed is true
 	}
 }
 ```
 
-`Data` of a `*BarMessage` is a `traderspost.StreamBar`: the `Bar` of `client.Bars.List` with `Symbol`, `Timeframe`, `Session` and `Closed`.
+`Data.Bar` of a `*BarMessage` is a `traderspost.StreamBar`: the `Bar` of `client.Bars.List` with `Symbol`, `Timeframe`, `Session` and `Closed`.
 
 
 - Each message carries the whole bar. Replace the one you hold with the same `time`. `closed` is false while the bar is forming.
@@ -933,8 +957,8 @@ for message, err := range stream.Messages(ctx) {
 - `volume` is null where the source counts none (forex), and can be while a bar is forming.
 - To leave no hole, subscribe first and hold what arrives, then read the history, then merge by `time` and let the live bar win. Do the same
   after a reconnect, from your last closed bar: missed bars are not sent again.
-- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: an `account.status` (or
-  `source.status`) for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
+- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: a `status`
+  event for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
 
 Subscribe to a Paper account's quotes with no `Accounts` (every account, the default) or by naming its id in `Accounts`; each quote is tagged with the Paper account's id, and `Accounts` lists it with its `Channels` (`quotes`, and `bars` where its market data has them) in the session. TradersPost's own feeds (`HelloMessage.Sources`: `massive`, `traderspost`) stay available by name, and naming only `Sources` leaves the accounts empty:
 
@@ -944,7 +968,7 @@ subscription.Sources = []string{"massive"}
 stream := traderspost.NewStream(client.Streaming, traderspost.MarketStream, traderspost.WithStreamSubscription(subscription))
 ```
 
-A quote from a source has `m.Source.Source` set and no account. A `traderspost.TradingStream` on a session without a trading endpoint ends at once with `ErrStreamEndpointUnavailable` (`StreamReasonNoScope`), without connecting. For a Paper account's orders and positions, poll `client.Orders.List` and `client.Positions.List`.
+A quote from a source has `m.Context.Source` set and no account. A `traderspost.TradingStream` on a session without a trading endpoint ends at once with `ErrStreamEndpointUnavailable` (`StreamReasonNoScope`), without connecting. For a Paper account's orders and positions, poll `client.Orders.List` and `client.Positions.List`.
 
 ### Staying connected
 
